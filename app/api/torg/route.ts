@@ -48,7 +48,7 @@ export async function POST(запрос: NextRequest) {
   }
   try {
     if (действие === "лимит") {
-      const данные = await выставитьОрдер(режим, {
+      const параметры: Record<string, unknown> = {
         symbol: символ,
         side: тело.сторона,
         positionSide: тело.позиция,
@@ -56,7 +56,24 @@ export async function POST(запрос: NextRequest) {
         price: тело.цена,
         quantity: тело.колво,
         timeInForce: "GTC",
-      });
+      };
+      const sl = Number(тело.sl);
+      const tp = Number(тело.tp);
+      if (sl > 0) {
+        параметры.stopLoss = {
+          type: "STOP_MARKET",
+          stopPrice: sl,
+          workingType: "CONTRACT_PRICE",
+        };
+      }
+      if (tp > 0) {
+        параметры.takeProfit = {
+          type: "TAKE_PROFIT_MARKET",
+          stopPrice: tp,
+          workingType: "CONTRACT_PRICE",
+        };
+      }
+      const данные = await выставитьОрдер(режим, параметры);
       return NextResponse.json({ ок: true, ордер: данные });
     }
     if (действие === "стоп") {
@@ -66,6 +83,7 @@ export async function POST(запрос: NextRequest) {
         return NextResponse.json({ ошибка: "Нужны цена и количество стопа" }, { status: 400 });
       }
       // TRIGGER_MARKET открывает позицию по триггеру; STOP_MARKET на BingX ждёт существующую позицию → 109420.
+      // TP/SL к TRIGGER нельзя прикрепить — ставятся после входа на клиенте.
       const данные = await выставитьОрдер(режим, {
         symbol: символ,
         side: тело.сторона,

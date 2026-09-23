@@ -89,6 +89,13 @@ function параметрЗапроса(значение: unknown): string | nul
     const текст = значение.toFixed(16).replace(/\.?0+$/, "");
     return текст === "-0" ? "0" : текст;
   }
+  if (typeof значение === "object") {
+    try {
+      return JSON.stringify(значение);
+    } catch {
+      return null;
+    }
+  }
   const текст = String(значение);
   return текст === "" ? null : текст;
 }
