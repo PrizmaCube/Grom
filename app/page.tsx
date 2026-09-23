@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Терминал, type СобытиеСчёта, type ОрдерТерминала, type ПозицияТерминала } from "./terminal";
+import { Терминал, type СобытиеСчёта, type ОрдерТерминала, type ПозицияТерминала, рольОрдера, ценаОрдера } from "./terminal";
 import { разобратьКартину, type КартинаПробоя } from "./картина";
 
 type Режим = "demo" | "live";
@@ -35,6 +35,18 @@ type Монета = {
 const ТАЙМФРЕЙМЫ: Таймфрейм[] = ["1m", "5m", "15m", "1h"];
 const СМЕЩЕНИЕ_ЕКБ = 5 * 60 * 60 * 1000;
 const ШАГ_МС: Record<Таймфрейм, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
+
+function базаЗа12Часов(бары: { time: number; close: number }[]): number | null {
+  if (бары.length < 2) return null;
+  const цель = бары[бары.length - 1].time - 12 * 60 * 60;
+  if (бары[0].time > цель + 20 * 60) return null;
+  let база = бары[0].close;
+  for (const б of бары) {
+    if (б.time > цель) break;
+    база = б.close;
+  }
+  return база > 0 ? база : null;
+}
 
 function форматПлотности(значение: number): string {
   if (!Number.isFinite(значение) || значение <= 0) return "—";
@@ -327,18 +339,6 @@ function живойОрдерКлиент(статус: string): boolean {
   return с === "" || с === "NEW" || с === "PENDING" || с === "PARTIALLY_FILLED" || с === "LIVE";
 }
 
-function рольОрдераКлиент(тип: string): "лимит" | "tp" | "sl" | "другое" {
-  const т = тип.toUpperCase();
-  if (т.includes("TAKE_PROFIT") || т === "TP") return "tp";
-  if (т.includes("STOP") || т === "SL") return "sl";
-  if (т === "LIMIT") return "лимит";
-  return "другое";
-}
-
-function ценаОрдераКлиент(ордер: ОрдерТерминала): number {
-  return ордер.стоп || ордер.цена;
-}
-
 type ЛинияЦены = { applyOptions: (опции: Record<string, unknown>) => void };
 type СерияЛиний = {
   createPriceLine: (опции: Record<string, unknown>) => ЛинияЦены;
@@ -359,6 +359,11 @@ function pnlПозиции(п: ПозицияТерминала, цена: numbe
 function форматPnl(значение: number): string {
   const знак = значение > 0 ? "+" : "";
   return `${знак}${значение.toFixed(2)}`;
+}
+
+function чистыйPnl(сделка: { pnl: number; комиссия: number }): number {
+  const комиссия = Number.isFinite(сделка.комиссия) ? сделка.комиссия : 0;
+  return сделка.pnl + комиссия;
 }
 
 function ключПозиции(п: ПозицияТерминала): string {
@@ -392,33 +397,8 @@ function сторонаСделки(сторона: string): string {
   return "—";
 }
 
-function История({ режим, символы }: { режим: Режим; символы: string[] }) {
+function История({ сделки, грузим, ошибка }: { сделки: СделкаИстории[]; грузим: boolean; ошибка: string }) {
   const [открыта, setОткрыта] = useState(false);
-  const [сделки, setСделки] = useState<СделкаИстории[]>([]);
-  const [грузим, setГрузим] = useState(false);
-  const [ошибка, setОшибка] = useState("");
-  const ключСимволов = символы.join(",");
-
-  const загрузить = useCallback(async () => {
-    setГрузим(true);
-    try {
-      const params = new URLSearchParams({ режим });
-      if (ключСимволов) params.set("символы", ключСимволов);
-      const ответ = await fetch(`/api/istoria?${params}`, { cache: "no-store" });
-      const json = await ответ.json();
-      setСделки(((json.сделки as СделкаИстории[]) ?? []).filter((с) => с.символ));
-      setОшибка(json.ошибка && !json.сделки?.length ? String(json.ошибка) : "");
-    } catch (e) {
-      setОшибка(e instanceof Error ? e.message : "Нет истории");
-    } finally {
-      setГрузим(false);
-    }
-  }, [режим, ключСимволов]);
-
-  useEffect(() => {
-    if (!открыта) return;
-    void загрузить();
-  }, [открыта, загрузить]);
 
   return (
     <div className="история-меню">
@@ -460,7 +440,9 @@ function История({ режим, символы }: { режим: Режим
                           ? `${форматЦены(с.вход)}→${форматЦены(с.выход)}`
                           : форматЦены(с.выход || с.вход)}
                       </span>
-                      <span className={`числа ${с.pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>{форматPnl(с.pnl)}</span>
+                      <span className={`числа ${чистыйPnl(с) >= 0 ? "text-emerald-400" : "text-rose-400"}`} title="движение цены и комиссия">
+                        {форматPnl(чистыйPnl(с))}
+                      </span>
                     </div>
                   );
                 })}
@@ -583,11 +565,12 @@ function Карточка({
   const памятьПлотности = useRef<{ цена: number; объём: number; подпись: string; уровень: number } | null>(null);
   const ценаКартины = useRef(монета.цена);
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
+  const [база12, setБаза12] = useState<number | null>(null);
   позицияRef.current = позиция ?? null;
   ордераКарточкиRef.current = ордера;
   ценаКартины.current = монета.цена;
   const имя = монета.символ.replace("-USDT", "");
-  const рост = монета.изменение24ч >= 0;
+  const изм12 = база12 && монета.цена > 0 ? ((монета.цена - база12) / база12) * 100 : null;
   const livePnl = позиция ? pnlПозиции(позиция, монета.цена) : 0;
   const лонг = позиция ? лонгПозиции(позиция) : true;
 
@@ -616,13 +599,15 @@ function Карточка({
     if (п) {
       const цвет = livePnl >= 0 ? "#22c55e" : "#f43f5e";
       добавить("pos", п.средняя, цвет, `${лонгПозиции(п) ? "Long" : "Short"} ${форматPnl(pnlПозиции(п, монета.цена))}`, 0);
-      if (п.ликвидация > 0) добавить("liq", п.ликвидация, "#fb7185", `Liq ${форматЦены(п.ликвидация)}`, 3);
+      if (п.ликвидация > 0) добавить("liq", п.ликвидация, "#fb7185", `Ликвидация ${форматЦены(п.ликвидация)}`, 2);
     }
     for (const о of ордераКарточкиRef.current) {
-      const роль = рольОрдераКлиент(о.тип);
-      const цена = ценаОрдераКлиент(о);
-      if (роль === "лимит") добавить(`ord-${о.id}`, цена, о.сторона === "BUY" ? "#38bdf8" : "#fb923c", `${о.сторона === "BUY" ? "Buy" : "Sell"} ${форматЦены(цена)}`, 2);
-      else if (роль === "tp") добавить(`ord-${о.id}`, цена, "#22c55e", `TP ${форматЦены(цена)}`, 2);
+      const роль = рольОрдера(о, п?.сторона);
+      const цена = ценаОрдера(о);
+      if (роль === "лимит" || роль === "стоп") {
+        const имя = роль === "стоп" ? (о.сторона === "BUY" ? "Stop Buy" : "Stop Sell") : о.сторона === "BUY" ? "Buy" : "Sell";
+        добавить(`ord-${о.id}`, цена, о.сторона === "BUY" ? "#38bdf8" : "#fb923c", `${имя} ${форматЦены(цена)}`, 2);
+      } else if (роль === "tp") добавить(`ord-${о.id}`, цена, "#22c55e", `TP ${форматЦены(цена)}`, 2);
       else if (роль === "sl") добавить(`ord-${о.id}`, цена, "#f43f5e", `SL ${форматЦены(цена)}`, 2);
     }
     for (const [id, линия] of линииКарточкиRef.current) {
@@ -645,6 +630,7 @@ function Карточка({
   useEffect(() => {
     if (!холст.current) return;
     let жив = true;
+    setБаза12(null);
     let таймерВида = 0;
     let таймерПлотностей = 0;
     let слойПодписей: HTMLDivElement | null = null;
@@ -756,6 +742,30 @@ function Карточка({
             color: с.закрытие >= с.открытие ? "rgba(34,197,94,0.4)" : "rgba(244,63,94,0.4)",
           },
         };
+      };
+
+      const закрепить12 = async (бары: { time: number; close: number }[]) => {
+        const своя = базаЗа12Часов(бары);
+        if (своя) {
+          if (жив) setБаза12(своя);
+          return;
+        }
+        try {
+          const ответЧас = await fetch(
+            `/api/svechi?символ=${монета.символ}&таймфрейм=1h&режим=${режим}&лимит=16`,
+            { cache: "no-store" }
+          );
+          const jsonЧас = await ответЧас.json();
+          if (!жив || jsonЧас.ошибка) return;
+          const часовые = ((jsonЧас.свечи as Свеча[]) ?? []).map((с) => ({
+            time: Math.floor(какМс(с.время) / 1000),
+            close: с.закрытие,
+          }));
+          const час = базаЗа12Часов(часовые);
+          if (час && жив) setБаза12(час);
+        } catch (ошибка) {
+          console.error("[график] 12ч:", ошибка);
+        }
       };
 
       const применитьВид = () => {
@@ -893,6 +903,7 @@ function Карточка({
           объём.setData(рядОбъёма);
           нарисоватьУровни();
           нарисоватьПлотности();
+          void закрепить12(рядСвечей);
           if (было) {
             chart.timeScale().setVisibleLogicalRange({
               from: было.from + старше.length,
@@ -929,6 +940,7 @@ function Карточка({
       }
       свечи.setData(рядСвечей);
       объём.setData(рядОбъёма);
+      void закрепить12(рядСвечей);
       нарисоватьУровни();
       применитьВид();
       chart.timeScale().subscribeVisibleLogicalRangeChange(наСдвиг);
@@ -1004,11 +1016,11 @@ function Карточка({
         <div className="шапка-ряд">
           <Иконка база={имя} url={монета.иконка} />
           <div className="шапка-имя">{имя}</div>
-          <div className={`шапка-цена числа ${рост ? "text-emerald-400" : "text-rose-400"}`}>{форматЦены(монета.цена)}</div>
+          <div className={`шапка-цена числа ${изм12 == null ? "text-slate-200" : изм12 >= 0 ? "text-emerald-400" : "text-rose-400"}`}>{форматЦены(монета.цена)}</div>
           <span className="шапка-черта" aria-hidden="true" />
           <div className="шапка-статы числа">
             <span><em>Об</em> {форматЧисла(монета.оборотUsdt)}</span>
-            <span><em>Изм</em> <b className={цветИзм(монета.изменение24ч)}>{монета.изменение24ч.toFixed(2)}%</b></span>
+            <span><em>12ч</em> <b className={изм12 == null ? "" : цветИзм(изм12)} title="изменение цены за 12 часов">{изм12 == null ? "—" : `${изм12.toFixed(2)}%`}</b></span>
             <span><em>Вол</em> {монета.волатильность.toFixed(2)}%</span>
             <span><em>Корр</em> <b className={Math.abs(монета.корреляцияBtc) < 0.45 ? "text-emerald-400" : ""}>{монета.корреляцияBtc.toFixed(2)}</b></span>
           </div>
@@ -1032,8 +1044,8 @@ function Карточка({
             <span>Кол-во {Math.abs(позиция.колво)}</span>
             <span>Ср. {форматЦены(позиция.средняя)}</span>
             <span className="карточка-сделка-pnl">PnL {форматPnl(livePnl)}</span>
-            {ордера.some((о) => рольОрдераКлиент(о.тип) === "tp") ? <span>TP</span> : null}
-            {ордера.some((о) => рольОрдераКлиент(о.тип) === "sl") ? <span>SL</span> : null}
+            {ордера.some((о) => рольОрдера(о, позиция.сторона) === "tp") ? <span>TP</span> : null}
+            {ордера.some((о) => рольОрдера(о, позиция.сторона) === "sl") ? <span>SL</span> : null}
           </div>
         ) : null}
       </header>
@@ -1049,6 +1061,9 @@ export default function Страница() {
   const [рынок, setРынок] = useState<Монета[]>([]);
   const [тф, setТф] = useState<Record<string, Таймфрейм>>({});
   const [баланс, setБаланс] = useState({ эквити: 0, доступно: 0, нереализовано: 0 });
+  const [сделки, setСделки] = useState<СделкаИстории[]>([]);
+  const [историяГрузим, setИсторияГрузим] = useState(true);
+  const [историяОшибка, setИсторияОшибка] = useState("");
   const [поток, setПоток] = useState(false);
   const [пинг, setПинг] = useState<number | null>(null);
   const [полный, setПолный] = useState<string | null>(null);
@@ -1270,6 +1285,36 @@ export default function Страница() {
     window.localStorage.setItem("режим-биржи", режим);
     if (Object.keys(тф).length) window.localStorage.setItem("таймфреймы", JSON.stringify(тф));
   }, [режим, тф]);
+
+  const символыРынка = рынок.map((м) => м.символ).join(",");
+  const символыПозиций = позиции.map((п) => п.символ).join(",");
+  useEffect(() => {
+    let жив = true;
+    const загрузить = async () => {
+      setИсторияГрузим(true);
+      try {
+        const символы = [...new Set([...символыРынка.split(","), ...символыПозиций.split(",")].filter(Boolean))];
+        const params = new URLSearchParams({ режим });
+        if (символы.length) params.set("символы", символы.join(","));
+        const ответ = await fetch(`/api/istoria?${params}`, { cache: "no-store" });
+        const json = await ответ.json();
+        if (!жив) return;
+        const список = ((json.сделки as СделкаИстории[]) ?? []).filter((с) => с.символ);
+        setСделки(список);
+        setИсторияОшибка(json.ошибка && !список.length ? String(json.ошибка) : "");
+      } catch (ошибка) {
+        if (жив) setИсторияОшибка(ошибка instanceof Error ? ошибка.message : "Нет истории");
+      } finally {
+        if (жив) setИсторияГрузим(false);
+      }
+    };
+    void загрузить();
+    const таймер = window.setInterval(() => void загрузить(), 30_000);
+    return () => {
+      жив = false;
+      window.clearInterval(таймер);
+    };
+  }, [режим, символыРынка, символыПозиций]);
 
   useEffect(() => {
     try {
@@ -1514,6 +1559,8 @@ export default function Страница() {
     };
   }, [режим]);
 
+  const pnlИстории = сделки.length || !историяГрузим ? сделки.reduce((сумма, с) => сумма + чистыйPnl(с), 0) : null;
+
   return (
     <main className="страница">
       <header className="шапка-экрана">
@@ -1530,13 +1577,16 @@ export default function Страница() {
         </div>
 
         <div className="ml-auto flex items-center gap-4">
-          <История
-            режим={режим}
-            символы={[...new Set([...рынок.map((м) => м.символ), ...позиции.map((п) => п.символ)])]}
-          />
-          <div className="числа text-right leading-tight">
-            <div className="text-[10px] uppercase tracking-wider text-slate-500">USDT</div>
-            <div className="text-sm font-semibold text-emerald-300">{форматЧисла(баланс.эквити)}</div>
+          <История сделки={сделки} грузим={историяГрузим} ошибка={историяОшибка} />
+          <div className="шапка-счёт числа" title="баланс счёта и PnL сделок за 7 дней с комиссией">
+            <span><em>Баланс</em> <b>{форматЧисла(баланс.эквити)}</b></span>
+            <span className="шапка-черта" aria-hidden="true" />
+            <span>
+              <em>PnL</em>{" "}
+              <b className={pnlИстории == null ? "" : pnlИстории >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                {pnlИстории == null ? "—" : форматPnl(pnlИстории)}
+              </b>
+            </span>
           </div>
           <div className="flex h-7 items-center gap-2">
             <span className={`text-xs ${режим === "demo" ? "text-white" : "text-slate-500"}`}>Demo</span>

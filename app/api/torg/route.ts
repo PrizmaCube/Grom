@@ -59,6 +59,23 @@ export async function POST(запрос: NextRequest) {
       });
       return NextResponse.json({ ок: true, ордер: данные });
     }
+    if (действие === "стоп") {
+      const stopPrice = Number(тело.цена);
+      const quantity = Number(тело.колво);
+      if (!(stopPrice > 0) || !(quantity > 0)) {
+        return NextResponse.json({ ошибка: "Нужны цена и количество стопа" }, { status: 400 });
+      }
+      const данные = await выставитьОрдер(режим, {
+        symbol: символ,
+        side: тело.сторона,
+        positionSide: тело.позиция,
+        type: "STOP_MARKET",
+        stopPrice,
+        quantity,
+        workingType: "CONTRACT_PRICE",
+      });
+      return NextResponse.json({ ок: true, ордер: данные });
+    }
     if (действие === "tp" || действие === "sl") {
       const stopPrice = Number(тело.цена);
       const quantity = Number(тело.колво);
@@ -77,13 +94,18 @@ export async function POST(запрос: NextRequest) {
         quantity,
         workingType: "CONTRACT_PRICE",
       };
+      const хедж = тело.позиция === "LONG" || тело.позиция === "SHORT";
       let данные;
-      try {
-        данные = await выставитьОрдер(режим, { ...общие, closePosition: "true" });
-      } catch (ошибка) {
-        const текст = ошибка instanceof Error ? ошибка.message : "";
-        if (!/109400|quantity or stopPrice|closePosition|cannot be used with quantity/i.test(текст)) throw ошибка;
-        данные = await выставитьОрдер(режим, { ...общие, reduceOnly: "true" });
+      if (хедж) {
+        данные = await выставитьОрдер(режим, общие);
+      } else {
+        try {
+          данные = await выставитьОрдер(режим, { ...общие, closePosition: "true" });
+        } catch (ошибка) {
+          const текст = ошибка instanceof Error ? ошибка.message : "";
+          if (!/109400|quantity or stopPrice|closePosition|cannot be used with quantity/i.test(текст)) throw ошибка;
+          данные = await выставитьОрдер(режим, { ...общие, reduceOnly: "true" });
+        }
       }
       return NextResponse.json({ ок: true, ордер: данные });
     }
@@ -113,16 +135,16 @@ export async function POST(запрос: NextRequest) {
       return NextResponse.json({ ок: true });
     }
     if (действие === "закрыть") {
-      await выставитьОрдер(режим, {
+      const хедж = тело.позиция === "LONG" || тело.позиция === "SHORT";
+      const база = {
         symbol: символ,
         side: тело.сторона,
         positionSide: тело.позиция,
         type: "MARKET",
         quantity: тело.колво,
-        closePosition: "true",
-        reduceOnly: "true",
         workingType: "CONTRACT_PRICE",
-      });
+      };
+      await выставитьОрдер(режим, хедж ? база : { ...база, reduceOnly: "true" });
       return NextResponse.json({ ок: true });
     }
     if (действие === "плечо") {

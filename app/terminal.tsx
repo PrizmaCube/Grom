@@ -88,6 +88,18 @@ function форматПлотности(значение: number): string {
   return `${Math.round(значение)}`;
 }
 
+function базаЗа12Часов(бары: { time: number; close: number }[]): number | null {
+  if (бары.length < 2) return null;
+  const цель = бары[бары.length - 1].time - 12 * 60 * 60;
+  if (бары[0].time > цель + 20 * 60) return null;
+  let база = бары[0].close;
+  for (const б of бары) {
+    if (б.time > цель) break;
+    база = б.close;
+  }
+  return база > 0 ? база : null;
+}
+
 function форматЧисла(значение: number): string {
   if (!Number.isFinite(значение)) return "—";
   const абс = Math.abs(значение);
@@ -254,16 +266,31 @@ function найтиЛокальныеУровни(бары: БарУровня[]
   return выбранные.slice(0, лимит).map((к) => ({ time: к.time, price: к.price, kind: к.kind }));
 }
 
-function рольОрдера(тип: string): "лимит" | "tp" | "sl" | "другое" {
-  const т = тип.toUpperCase();
+export function рольОрдера(
+  ордер: { тип: string; сторона?: string; позиция?: string },
+  сторонаПозиции?: string
+): "лимит" | "tp" | "sl" | "стоп" | "другое" {
+  const т = ордер.тип.toUpperCase();
   if (т.includes("TAKE_PROFIT") || т === "TP" || т === "TAKE_PROFIT_MARKET" || т === "TAKE_PROFIT_LIMIT") return "tp";
-  if (т.includes("STOP") || т === "SL" || т === "STOP_MARKET" || т === "STOP_LOSS" || т === "STOP_LOSS_MARKET") return "sl";
   if (т === "LIMIT") return "лимит";
+  if (т.includes("STOP") || т === "SL" || т === "STOP_MARKET" || т === "STOP_LOSS" || т === "STOP_LOSS_MARKET") {
+    const сторона = (ордер.сторона ?? "").toUpperCase();
+    const позиция = (ордер.позиция ?? "").toUpperCase();
+    const открытая = (сторонаПозиции ?? "").toUpperCase();
+    if (позиция.includes("LONG") && сторона === "BUY") return "стоп";
+    if (позиция.includes("SHORT") && сторона === "SELL") return "стоп";
+    if (!позиция || позиция.includes("BOTH")) {
+      if (открытая.includes("SHORT") && сторона === "SELL") return "стоп";
+      if (открытая.includes("LONG") && сторона === "BUY") return "стоп";
+      if (!открытая) return "стоп";
+    }
+    return "sl";
+  }
   return "другое";
 }
 
-function ценаОрдера(ордер: ОрдерТерминала): number {
-  return ордер.стоп || ордер.цена;
+export function ценаОрдера(ордер: ОрдерТерминала): number {
+  return рольОрдера(ордер) === "лимит" ? ордер.цена : ордер.стоп || ордер.цена;
 }
 
 function живойСтатус(статус: string): boolean {
@@ -329,24 +356,30 @@ export function Терминал({
   const dualRef = useRef(false);
   const объемRef = useRef(10);
   const плечоRef = useRef(10);
+  const входRef = useRef<"LONG" | "SHORT">("LONG");
   const ценаRef = useRef(монета.цена);
-  const тянемRef = useRef<{ id: string; роль: "лимит" | "tp" | "sl"; цена: number } | null>(null);
+  const тянемRef = useRef<{ id: string; роль: "лимит" | "tp" | "sl" | "стоп"; цена: number } | null>(null);
   const пропускКлика = useRef(false);
   const правкаRef = useRef(false);
   const занятоЗамены = useRef(false);
   const ждатьЗамену = useRef<(() => Promise<void>) | null>(null);
 
+  const показатьЛиквRef = useRef<() => void>(() => {});
+  const пересчитатьМасштабRef = useRef<() => void>(() => {});
   const [ордера, setОрдера] = useState<ОрдерТерминала[]>([]);
   const [позиции, setПозиции] = useState<ПозицияТерминала[]>([]);
   const [плечо, setПлечо] = useState(10);
+  const [вход, setВход] = useState<"LONG" | "SHORT">("LONG");
+  const входВыбран = useRef(false);
   const [dual, setDual] = useState(false);
   const [объем, setОбъем] = useState(10);
   const [ошибка, setОшибка] = useState("");
   const [занято, setЗанято] = useState(false);
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
+  const [база12, setБаза12] = useState<number | null>(null);
   const памятьПлотности = useRef<{ цена: number; объём: number; подпись: string; уровень: number } | null>(null);
   const имя = монета.символ.replace("-USDT", "");
-  const рост = монета.изменение24ч >= 0;
+  const изм12 = база12 && монета.цена > 0 ? ((монета.цена - база12) / база12) * 100 : null;
   const позиция = позиции[0] ?? null;
 
   if (!правкаRef.current && !тянемRef.current) ордераRef.current = ордера;
@@ -354,6 +387,7 @@ export function Терминал({
   dualRef.current = dual;
   объемRef.current = объем;
   плечоRef.current = плечо;
+  входRef.current = вход;
   ценаRef.current = монета.цена;
 
   const ключСерии = `${монета.символ}#т`;
@@ -367,7 +401,6 @@ export function Терминал({
       const поз = ((json.позиции as ПозицияТерминала[]) ?? []).filter((п) => п.колво && п.символ === монета.символ);
       setОрдера(живые);
       setПозиции(поз);
-      if (Number(json.плечо) > 0) setПлечо(Number(json.плечо));
       setDual(Boolean(json.dual));
       if (json.спека) спекаRef.current = json.спека as Спека;
       setОшибка("");
@@ -389,9 +422,8 @@ export function Терминал({
   useEffect(() => {
     void снимок();
     const сохранёнОбъем = Number(window.localStorage.getItem("торг-объем"));
-    const сохранёнПлечо = Number(window.localStorage.getItem(`торг-плечо:${монета.символ}`));
     if (сохранёнОбъем > 0) setОбъем(сохранёнОбъем);
-    if (сохранёнПлечо > 0) setПлечо(сохранёнПлечо);
+    setПлечо(10);
   }, [снимок, монета.символ]);
 
   useEffect(() => {
@@ -491,34 +523,47 @@ export function Терминал({
     return qty;
   }, []);
 
-  const сторонаПозиции = useCallback((кликНиже: boolean) => {
-    const п = позицииRef.current[0];
-    if (dualRef.current) {
-      if (п) return /SHORT/i.test(п.сторона) ? "SHORT" : "LONG";
-      return кликНиже ? "LONG" : "SHORT";
-    }
-    return "BOTH";
+  const сторонаПозиции = useCallback((лонг: boolean) => {
+    return dualRef.current ? (лонг ? "LONG" : "SHORT") : "BOTH";
   }, []);
 
   const выставитьЛимит = useCallback(
     async (цена: number) => {
       const last = ценаRef.current;
-      const buy = цена < last;
-      const сторона = buy ? "BUY" : "SELL";
+      const лонг = входRef.current === "LONG";
+      const сторона = лонг ? "BUY" : "SELL";
+      const позиция = сторонаПозиции(лонг);
+      const черезРынок = last > 0 && (лонг ? цена > last : цена < last);
       const qty = колвоМонет(цена);
       if (!(qty > 0)) {
         setОшибка("Увеличьте объём в USDT");
         return;
       }
-      await действие({
-        действие: "лимит",
+      const id = `черновик-${Date.now()}`;
+      const черновик: ОрдерТерминала = {
+        id,
+        символ: монета.символ,
         сторона,
-        позиция: сторонаПозиции(buy),
+        позиция,
+        тип: черезРынок ? "STOP_MARKET" : "LIMIT",
+        цена: черезРынок ? 0 : цена,
+        стоп: черезРынок ? цена : 0,
+        колво: qty,
+        статус: "NEW",
+      };
+      setОрдера((прошлые) => [...прошлые.filter((о) => о.id !== id), черновик]);
+      const сторонаПлеча = dualRef.current ? позиция : "BOTH";
+      await действие({ действие: "плечо", плечо: плечоRef.current, сторона: сторонаПлеча }, true);
+      const ответ = await действие({
+        действие: черезРынок ? "стоп" : "лимит",
+        сторона,
+        позиция,
         цена,
         колво: qty,
       });
+      if (!ответ) setОрдера((прошлые) => прошлые.filter((о) => о.id !== id));
     },
-    [действие, колвоМонет, сторонаПозиции]
+    [действие, колвоМонет, монета.символ, сторонаПозиции]
   );
 
   const выставитьЗащиту = useCallback(
@@ -536,7 +581,7 @@ export function Терминал({
         setОшибка("Нет количества или цены для TP/SL");
         return;
       }
-      const существующий = ордераRef.current.find((о) => рольОрдера(о.тип) === вид);
+      const существующий = ордераRef.current.find((о) => рольОрдера(о, позицииRef.current[0]?.сторона) === вид);
       if (существующий) {
         await действие({
           действие: "замена",
@@ -635,8 +680,8 @@ export function Терминал({
             ? {
                 ...о,
                 id: новыйId,
-                цена: рольОрдера(о.тип) === "лимит" ? ценаШаг : о.цена,
-                стоп: рольОрдера(о.тип) === "лимит" ? о.стоп : ценаШаг,
+                цена: рольОрдера(о) === "лимит" ? ценаШаг : о.цена,
+                стоп: рольОрдера(о) === "лимит" ? о.стоп : ценаШаг,
               }
             : о
         );
@@ -666,15 +711,17 @@ export function Терминал({
       const цвет = pnl >= 0 ? "#22c55e" : "#f43f5e";
       const сторона = лонг ? "Long" : "Short";
       добавить(`pos-${п.сторона}`, п.средняя, цвет, `${сторона} ${форматPnl(pnl)}`, 0);
-      if (п.ликвидация > 0) добавить(`liq-${п.сторона}`, п.ликвидация, "#fb7185", `Liq ${форматЦены(п.ликвидация)}`, 3);
+      if (п.ликвидация > 0) добавить(`liq-${п.сторона}`, п.ликвидация, "#fb7185", `Ликвидация ${форматЦены(п.ликвидация)}`, 2);
     }
+    const сторонаПозиции = позицииRef.current[0]?.сторона;
     for (const о of ордераRef.current) {
       if (тянемRef.current?.id === о.id) continue;
-      const роль = рольОрдера(о.тип);
+      const роль = рольОрдера(о, сторонаПозиции);
       const цена = ценаОрдера(о);
-      if (роль === "лимит") {
+      if (роль === "лимит" || роль === "стоп") {
         const цвет = о.сторона === "BUY" ? "#38bdf8" : "#fb923c";
-        добавить(`ord-${о.id}`, цена, цвет, `${о.сторона === "BUY" ? "Buy" : "Sell"} ${форматЦены(цена)}`, 2);
+        const имя = роль === "стоп" ? (о.сторона === "BUY" ? "Stop Buy" : "Stop Sell") : о.сторона === "BUY" ? "Buy" : "Sell";
+        добавить(`ord-${о.id}`, цена, цвет, `${имя} ${форматЦены(цена)}`, 2);
       } else if (роль === "tp") {
         добавить(`ord-${о.id}`, цена, "#22c55e", `TP ${форматЦены(цена)}`, 2);
       } else if (роль === "sl") {
@@ -691,6 +738,9 @@ export function Терминал({
         линииRef.current.delete(id);
       }
     }
+    пересчитатьМасштабRef.current();
+    показатьЛиквRef.current();
+    window.requestAnimationFrame(() => показатьЛиквRef.current());
   }, []);
 
   const выставитьЛимитRef = useRef(выставитьЛимит);
@@ -707,15 +757,24 @@ export function Терминал({
   нарисоватьЛинииRef.current = нарисоватьЛинии;
 
   useEffect(() => {
+    if (входВыбран.current) return;
+    const п = позиции[0];
+    if (!п) return;
+    setВход(/SHORT/i.test(п.сторона) ? "SHORT" : "LONG");
+  }, [позиции]);
+
+  useEffect(() => {
     нарисоватьЛинии();
   }, [ордера, позиции, монета.цена, нарисоватьЛинии]);
 
   useEffect(() => {
     if (!холст.current) return;
     let жив = true;
+    setБаза12(null);
     let таймерВида = 0;
     let таймерПлотностей = 0;
     let слойПодписей: HTMLDivElement | null = null;
+    let снятьМасштаб: (() => void) | null = null;
     let снятьСлушатели: (() => void) | null = null;
     const символ = монета.символ;
     void (async () => {
@@ -768,6 +827,22 @@ export function Терминал({
         priceLineStyle: 2,
         priceFormat: { type: "price", ...формат },
       });
+      const масштабСЛиквидацией = (база: () => { priceRange: { minValue: number; maxValue: number } | null } | null) => {
+        const info = база();
+        const цены = позицииRef.current.map((п) => п.ликвидация).filter((ц) => ц > 0);
+        if (!info?.priceRange || !цены.length) return info;
+        return {
+          ...info,
+          priceRange: {
+            minValue: Math.min(info.priceRange.minValue, ...цены),
+            maxValue: Math.max(info.priceRange.maxValue, ...цены),
+          },
+        };
+      };
+      свечи.applyOptions({ autoscaleInfoProvider: масштабСЛиквидацией });
+      пересчитатьМасштабRef.current = () => {
+        свечи.applyOptions({ autoscaleInfoProvider: масштабСЛиквидацией });
+      };
       const объём = chart.addSeries(HistogramSeries, {
         priceFormat: { type: "volume" },
         priceScaleId: "volume",
@@ -800,6 +875,52 @@ export function Терминал({
       слойПодписей = document.createElement("div");
       слойПодписей.className = "плотности-подпись-слой";
       холст.current.appendChild(слойПодписей);
+      const слойЛиквЭл = document.createElement("div");
+      слойЛиквЭл.className = "ликв-слой";
+      холст.current.appendChild(слойЛиквЭл);
+      const обновитьЛикв = () => {
+        if (!жив) return;
+        слойЛиквЭл.replaceChildren();
+        const ширина = холст.current?.clientWidth ?? 0;
+        const шкала = chart.priceScale("right").width();
+        for (const п of позицииRef.current) {
+          if (!(п.ликвидация > 0)) continue;
+          const y = свечи.priceToCoordinate(п.ликвидация);
+          if (y == null) continue;
+          const полоса = document.createElement("div");
+          полоса.className = "ликв-полоса";
+          полоса.style.top = `${Math.round(y)}px`;
+          полоса.style.width = `${Math.max(0, ширина - шкала)}px`;
+          const подпись = document.createElement("span");
+          подпись.textContent = `Ликвидация ${форматЦены(п.ликвидация)}`;
+          if (y < 18) подпись.className = "ликв-подпись-низ";
+          полоса.appendChild(подпись);
+          слойЛиквЭл.appendChild(полоса);
+        }
+      };
+      let кадрЛикв = 0;
+      const наМасштаб = () => {
+        if (кадрЛикв) return;
+        кадрЛикв = window.requestAnimationFrame(() => {
+          кадрЛикв = 0;
+          обновитьЛикв();
+        });
+      };
+      показатьЛиквRef.current = обновитьЛикв;
+      chart.timeScale().subscribeVisibleLogicalRangeChange(наМасштаб);
+      const холстЛикв = холст.current;
+      холстЛикв.addEventListener("wheel", наМасштаб, { passive: true });
+      холстЛикв.addEventListener("pointermove", наМасштаб);
+      снятьМасштаб = () => {
+        if (кадрЛикв) window.cancelAnimationFrame(кадрЛикв);
+        chart.timeScale().unsubscribeVisibleLogicalRangeChange(наМасштаб);
+        холстЛикв.removeEventListener("wheel", наМасштаб);
+        холстЛикв.removeEventListener("pointermove", наМасштаб);
+        слойЛиквЭл.remove();
+        показатьЛиквRef.current = () => {};
+        пересчитатьМасштабRef.current = () => {};
+      };
+      нарисоватьЛинииRef.current();
       chartRef.current = chart;
       свечиRef.current = свечи;
 
@@ -817,6 +938,11 @@ export function Терминал({
           свеча: { time, open: с.открытие, high: с.максимум, low: с.минимум, close: с.закрытие },
           объём: { time, value: с.объём, color: с.закрытие >= с.открытие ? "rgba(34,197,94,0.4)" : "rgba(244,63,94,0.4)" },
         };
+      };
+
+      const закрепить12 = (бары: { time: number; close: number }[]) => {
+        const база = базаЗа12Часов(бары);
+        if (база && жив) setБаза12(база);
       };
 
       const применитьВид = () => {
@@ -942,6 +1068,7 @@ export function Терминал({
           рядОбъёма.unshift(...старше.map((б) => б.объём));
           свечи.setData(рядСвечей);
           объём.setData(рядОбъёма);
+          закрепить12(рядСвечей);
           нарисоватьУровни();
           нарисоватьПлотности();
           if (было) chart.timeScale().setVisibleLogicalRange({ from: было.from + старше.length, to: было.to + старше.length });
@@ -969,6 +1096,7 @@ export function Терминал({
         свечи.setData(рядСвечей);
         объём.setData(рядОбъёма);
         применитьВид();
+        закрепить12(рядСвечей);
       }
 
       const ответ = await fetch(`/api/svechi?символ=${символ}&таймфрейм=${таймфрейм}&режим=${режим}&лимит=1200&срочно=1`, { cache: "no-store" });
@@ -984,6 +1112,7 @@ export function Терминал({
         }
         свечи.setData(рядСвечей);
         объём.setData(рядОбъёма);
+        закрепить12(рядСвечей);
         нарисоватьУровни();
         применитьВид();
       }
@@ -1024,9 +1153,10 @@ export function Терминал({
       таймерПлотностей = window.setInterval(() => void обновитьПлотности(), 4000);
 
       const найтиОрдерУ = (y: number) => {
-        let лучший: { ордер: ОрдерТерминала; роль: "лимит" | "tp" | "sl"; dist: number } | null = null;
+        let лучший: { ордер: ОрдерТерминала; роль: "лимит" | "tp" | "sl" | "стоп"; dist: number } | null = null;
+        const сторонаПозиции = позицииRef.current[0]?.сторона;
         for (const о of ордераRef.current) {
-          const роль = рольОрдера(о.тип);
+          const роль = рольОрдера(о, сторонаПозиции);
           if (роль === "другое") continue;
           const cy = свечи.priceToCoordinate(ценаОрдера(о));
           if (cy == null) continue;
@@ -1123,6 +1253,7 @@ export function Терминал({
     return () => {
       жив = false;
       снятьСлушатели?.();
+      снятьМасштаб?.();
       window.clearTimeout(таймерВида);
       window.clearInterval(таймерПлотностей);
       слойПодписей?.remove();
@@ -1158,8 +1289,8 @@ export function Терминал({
         <div className="терминал-верх">
           <div className="терминал-имя">
             <div className="терминал-тикер">{имя}</div>
-            <div className={`терминал-цена числа ${рост ? "text-emerald-400" : "text-rose-400"}`}>{форматЦены(монета.цена)}</div>
-            <div className={`терминал-изм числа ${цветИзм(монета.изменение24ч)}`}>{монета.изменение24ч.toFixed(2)}%</div>
+            <div className={`терминал-цена числа ${изм12 == null ? "text-slate-200" : изм12 >= 0 ? "text-emerald-400" : "text-rose-400"}`}>{форматЦены(монета.цена)}</div>
+            <div className={`терминал-изм числа ${изм12 == null ? "text-slate-500" : цветИзм(изм12)}`} title="изменение за 12 часов">{изм12 == null ? "—" : `${изм12.toFixed(2)}%`}</div>
           </div>
           <span className="шапка-черта" aria-hidden="true" />
           <div className="терминал-статы числа">
@@ -1184,6 +1315,30 @@ export function Терминал({
                   {тф}
                 </button>
               ))}
+            </div>
+            <div className="терминал-сторона" role="group" aria-label="сторона позиции">
+              <button
+                type="button"
+                data-side="long"
+                data-on={вход === "LONG"}
+                onClick={() => {
+                  входВыбран.current = true;
+                  setВход("LONG");
+                }}
+              >
+                Long
+              </button>
+              <button
+                type="button"
+                data-side="short"
+                data-on={вход === "SHORT"}
+                onClick={() => {
+                  входВыбран.current = true;
+                  setВход("SHORT");
+                }}
+              >
+                Short
+              </button>
             </div>
             <label className="терминал-поле">
               USDT
@@ -1230,7 +1385,7 @@ export function Терминал({
         <aside className="терминал-боковая">
           {позиции.length === 0 ? (
             <div className="терминал-карточка text-xs text-slate-500">
-              ЛКМ — лимит (ниже покупка, выше продажа). Ctrl+ЛКМ — TP, Shift+ЛКМ — SL. Крестик закрывает позицию.
+              ЛКМ ставит ордер выбранной стороны на цену клика. Ctrl+ЛКМ — TP, Shift+ЛКМ — SL. Крестик закрывает позицию.
             </div>
           ) : (
             позиции.map((п) => {
@@ -1266,9 +1421,9 @@ export function Терминал({
             <div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">Ордера</div>
             {ордера.length === 0 ? <div className="text-xs text-slate-500">нет открытых</div> : null}
             {ордера.map((о) => {
-              const роль = рольОрдера(о.тип);
+              const роль = рольОрдера(о, позиция?.сторона);
               const цена = ценаОрдера(о);
-              const имяРоли = роль === "tp" ? "TP" : роль === "sl" ? "SL" : о.сторона === "BUY" ? "Buy" : "Sell";
+              const имяРоли = роль === "tp" ? "TP" : роль === "sl" ? "SL" : роль === "стоп" ? (о.сторона === "BUY" ? "Stop Buy" : "Stop Sell") : о.сторона === "BUY" ? "Buy" : "Sell";
               return (
                 <div key={о.id} className="терминал-ордер">
                   <div>
