@@ -1,0 +1,121 @@
+import pako from "pako";
+import { NextRequest } from "next/server";
+import { адресПотока, нормализоватьРежим } from "@/библиотека/биржа";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+function распаковать(данные: ArrayBuffer | Buffer | Uint8Array): string {
+  const байты = данные instanceof Uint8Array ? данные : new Uint8Array(данные);
+  try {
+    return new TextDecoder("utf-8").decode(pako.ungzip(байты));
+  } catch {
+    return new TextDecoder("utf-8").decode(байты);
+  }
+}
+
+function какТекст(данные: unknown): string {
+  if (typeof данные === "string") return данные;
+  if (данные instanceof ArrayBuffer || данные instanceof Uint8Array || Buffer.isBuffer(данные)) {
+    return распаковать(данные as ArrayBuffer);
+  }
+  return String(данные ?? "");
+}
+
+export async function GET(запрос: NextRequest) {
+  const каналы = (запрос.nextUrl.searchParams.get("каналы") ?? "")
+    .split(",")
+    .map((к) => к.trim())
+    .filter((к) => /^[A-Z0-9-]{3,24}@(ticker|trade|bookTicker|kline_(1m|5m|15m|1h)|lastPrice|markPrice)$/.test(к))
+    .slice(0, 40);
+  const listenKey = запрос.nextUrl.searchParams.get("listenKey") ?? "";
+  const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
+  const адрес = listenKey ? `${адресПотока(режим)}?listenKey=${encodeURIComponent(listenKey)}` : адресПотока("live");
+
+  const поток = new ReadableStream({
+    start(controller) {
+      const encoder = new TextEncoder();
+      let закрыт = false;
+      let ws: WebSocket | null = null;
+      let переподключение: ReturnType<typeof setTimeout> | null = null;
+      let попытка = 0;
+
+      const отправить = (текст: string) => {
+        if (закрыт) return;
+        try {
+          controller.enqueue(encoder.encode(`data: ${текст}\n\n`));
+        } catch {
+          закрыт = true;
+        }
+      };
+
+      const остановить = () => {
+        закрыт = true;
+        if (переподключение) clearTimeout(переподключение);
+        try {
+          ws?.close();
+        } catch {
+          /* already closed */
+        }
+        try {
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+      };
+
+      const открыть = () => {
+        if (закрыт) return;
+        console.log(`[поток] сервер открывает BingX WS ${адрес.split("?")[0]} каналов=${каналы.length}`);
+        const сокет = new WebSocket(адрес);
+        ws = сокет;
+        сокет.binaryType = "arraybuffer";
+        сокет.addEventListener("open", () => {
+          попытка = 0;
+          отправить(JSON.stringify({ служебное: "онлайн" }));
+          for (const канал of каналы) {
+            сокет.send(JSON.stringify({ id: crypto.randomUUID(), reqType: "sub", dataType: канал }));
+          }
+        });
+        сокет.addEventListener("message", (событие) => {
+          const текст = какТекст(событие.data);
+          if (текст === "Ping" || текст === "ping") {
+            сокет.send("Pong");
+            return;
+          }
+          отправить(
+            текст.replace(
+              /"(orderId|orderID|order_id|i)"\s*:\s*(\d{15,})/gi,
+              (_всё, ключ: string, id: string) => `"${ключ}":"${id}"`
+            )
+          );
+        });
+        сокет.addEventListener("error", () => {
+          console.error("[поток] ошибка серверного WS к BingX");
+        });
+        сокет.addEventListener("close", (событие) => {
+          const код = "code" in событие ? Number((событие as CloseEvent).code) : 0;
+          console.warn(`[поток] BingX WS закрыт code=${код}`);
+          if (закрыт) {
+            остановить();
+            return;
+          }
+          попытка += 1;
+          const пауза = Math.min(8000, 400 * попытка);
+          переподключение = setTimeout(открыть, пауза);
+        });
+      };
+
+      открыть();
+      запрос.signal.addEventListener("abort", остановить);
+    },
+  });
+
+  return new Response(поток, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    },
+  });
+}

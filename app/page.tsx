@@ -1,0 +1,1604 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Терминал, type СобытиеСчёта, type ОрдерТерминала, type ПозицияТерминала } from "./terminal";
+import { разобратьКартину, type КартинаПробоя } from "./картина";
+
+type Режим = "demo" | "live";
+type Таймфрейм = "1m" | "5m" | "15m" | "1h";
+type СерияСвечей = import("lightweight-charts").ISeriesApi<"Candlestick">;
+type СерияОбъёма = import("lightweight-charts").ISeriesApi<"Histogram">;
+type UTC = import("lightweight-charts").UTCTimestamp;
+
+type Свеча = {
+  время: number;
+  открытие: number;
+  максимум: number;
+  минимум: number;
+  закрытие: number;
+  объём: number;
+};
+
+type ЖивойБар = { time: UTC; open: number; high: number; low: number; close: number; volume: number };
+
+type Монета = {
+  символ: string;
+  цена: number;
+  изменение24ч: number;
+  оборотUsdt: number;
+  волатильность: number;
+  сделки24ч: number;
+  корреляцияBtc: number;
+  иконка?: string;
+};
+
+const ТАЙМФРЕЙМЫ: Таймфрейм[] = ["1m", "5m", "15m", "1h"];
+const СМЕЩЕНИЕ_ЕКБ = 5 * 60 * 60 * 1000;
+const ШАГ_МС: Record<Таймфрейм, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
+
+function форматПлотности(значение: number): string {
+  if (!Number.isFinite(значение) || значение <= 0) return "—";
+  const абс = Math.abs(значение);
+  if (абс >= 1_000_000) {
+    const n = абс >= 10_000_000 ? (значение / 1_000_000).toFixed(0) : (значение / 1_000_000).toFixed(1);
+    return `${n.replace(/\.0$/, "")}M`;
+  }
+  if (абс >= 10_000) return `${Math.round(значение / 1_000)}K`;
+  if (абс >= 1_000) return `${(значение / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  return `${Math.round(значение)}`;
+}
+
+function форматЧисла(значение: number): string {
+  if (!Number.isFinite(значение)) return "—";
+  const абс = Math.abs(значение);
+  if (абс >= 1_000_000_000) return `${(значение / 1_000_000_000).toFixed(2)}B`;
+  if (абс >= 1_000_000) return `${(значение / 1_000_000).toFixed(2)}M`;
+  if (абс >= 1_000) return `${(значение / 1_000).toFixed(2)}K`;
+  return значение.toFixed(абс >= 100 ? 0 : 2);
+}
+
+function форматЦены(значение: number): string {
+  if (!Number.isFinite(значение) || значение === 0) return "—";
+  if (значение >= 1000) return значение.toFixed(2);
+  if (значение >= 1) return значение.toFixed(4);
+  return значение.toFixed(6);
+}
+
+function цветИзм(значение: number): string {
+  if (значение > 0) return "text-emerald-400";
+  if (значение < 0) return "text-rose-400";
+  return "text-slate-400";
+}
+
+function екбМетка(секунды: number): string {
+  const дата = new Date(секунды * 1000 + СМЕЩЕНИЕ_ЕКБ);
+  const п = (n: number) => String(n).padStart(2, "0");
+  return `${п(дата.getUTCHours())}:${п(дата.getUTCMinutes())}`;
+}
+
+function точностьЦены(цена: number): { precision: number; minMove: number } {
+  if (цена >= 100) return { precision: 2, minMove: 0.01 };
+  if (цена >= 1) return { precision: 4, minMove: 0.0001 };
+  return { precision: 6, minMove: 0.000001 };
+}
+
+type БарУровня = { time: UTC; open: number; high: number; low: number; close: number };
+type ЛокальныйУровень = { time: UTC; price: number; kind: "high" | "low" };
+
+function среднийХод(бары: БарУровня[]): number {
+  if (бары.length < 3) return 0;
+  const хвост = бары.slice(-Math.min(бары.length - 1, 48));
+  let сумма = 0;
+  for (let i = 1; i < хвост.length; i += 1) {
+    const пр = хвост[i - 1];
+    const б = хвост[i];
+    сумма += Math.max(б.high - б.low, Math.abs(б.high - пр.close), Math.abs(б.low - пр.close));
+  }
+  return сумма / (хвост.length - 1);
+}
+
+function найтиЛокальныеУровни(бары: БарУровня[], лимит = 4): ЛокальныйУровень[] {
+  const n = бары.length;
+  if (n < 24) return [];
+  const atr = среднийХод(бары);
+  if (!(atr > 0)) return [];
+
+  const период = 5;
+  const допуск = atr * 0.4;
+  const минВыступ = atr * 0.55;
+  const минМеждуКасаниями = период;
+  const конецПодтв = n - 1 - период;
+  if (конецПодтв <= период) return [];
+
+  type Кандидат = { i: number; time: UTC; price: number; kind: "high" | "low"; выступ: number };
+  const сырые: Кандидат[] = [];
+
+  for (let i = период; i <= конецПодтв; i += 1) {
+    let хай = true;
+    let лой = true;
+    let пол = бары[i].low;
+    let потолок = бары[i].high;
+    for (let k = i - период; k <= i + период; k += 1) {
+      if (k === i) continue;
+      if (k < i) {
+        if (бары[k].high > бары[i].high) хай = false;
+        if (бары[k].low < бары[i].low) лой = false;
+      } else {
+        if (бары[k].high >= бары[i].high) хай = false;
+        if (бары[k].low <= бары[i].low) лой = false;
+      }
+      if (бары[k].low < пол) пол = бары[k].low;
+      if (бары[k].high > потолок) потолок = бары[k].high;
+    }
+    if (хай) {
+      const выступ = бары[i].high - пол;
+      if (выступ >= минВыступ) {
+        сырые.push({ i, time: бары[i].time, price: бары[i].high, kind: "high", выступ });
+      }
+    }
+    if (лой) {
+      const выступ = потолок - бары[i].low;
+      if (выступ >= минВыступ) {
+        сырые.push({ i, time: бары[i].time, price: бары[i].low, kind: "low", выступ });
+      }
+    }
+  }
+
+  type Кластер = Кандидат & { касания: number; пробит: boolean; балл: number };
+  const кластеры: Кластер[] = [];
+  сырые.sort((a, b) => a.i - b.i);
+  for (const э of сырые) {
+    const рядом = кластеры.find((к) => к.kind === э.kind && Math.abs(к.price - э.price) <= допуск);
+    if (!рядом) {
+      кластеры.push({ ...э, касания: 1, пробит: false, балл: 0 });
+      continue;
+    }
+    const круче = э.kind === "high" ? э.price > рядом.price : э.price < рядом.price;
+    if (круче) {
+      рядом.price = э.price;
+      рядом.time = э.time;
+      рядом.i = э.i;
+      рядом.выступ = Math.max(рядом.выступ, э.выступ);
+    } else {
+      рядом.выступ = Math.max(рядом.выступ, э.выступ);
+    }
+  }
+
+  if (!кластеры.length) {
+    let maxI = период;
+    let minI = период;
+    for (let i = период; i <= конецПодтв; i += 1) {
+      if (бары[i].high > бары[maxI].high) maxI = i;
+      if (бары[i].low < бары[minI].low) minI = i;
+    }
+    const запасные: ЛокальныйУровень[] = [
+      { time: бары[maxI].time, price: бары[maxI].high, kind: "high" },
+      { time: бары[minI].time, price: бары[minI].low, kind: "low" },
+    ];
+    return запасные.filter((у, i, все) => все.findIndex((x) => x.time === у.time && x.price === у.price) === i);
+  }
+
+  let maxHigh = -Infinity;
+  let minLow = Infinity;
+  for (let i = период; i <= конецПодтв; i += 1) {
+    if (бары[i].high > maxHigh) maxHigh = бары[i].high;
+    if (бары[i].low < minLow) minLow = бары[i].low;
+  }
+
+  const цена = бары[n - 1].close;
+  for (const к of кластеры) {
+    let касания = 0;
+    let последнее = -9999;
+    let сквозь = 0;
+    for (let i = к.i; i < n; i += 1) {
+      const б = бары[i];
+      const вЗоне = б.low <= к.price + допуск && б.high >= к.price - допуск;
+      if (вЗоне && i - последнее >= минМеждуКасаниями) {
+        касания += 1;
+        последнее = i;
+      }
+      if (i === к.i) continue;
+      const пробой = к.kind === "high" ? б.close > к.price + допуск : б.close < к.price - допуск;
+      if (пробой) сквозь += 1;
+    }
+    к.касания = Math.max(1, касания);
+    к.пробит = сквозь >= 3;
+    const дистанция = Math.abs(к.price - цена) / atr;
+    const близость = дистанция < 10 ? (10 - дистанция) * 0.22 : 0;
+    const край = (к.kind === "high" && к.price >= maxHigh - допуск) || (к.kind === "low" && к.price <= minLow + допуск) ? 0.9 : 0;
+    к.балл =
+      (к.выступ / atr) * 2.1 +
+      к.касания * 1.2 +
+      (к.пробит ? -1.6 : 0.8) +
+      (к.i / n) * 1.7 +
+      близость +
+      край;
+  }
+
+  кластеры.sort((a, b) => b.балл - a.балл);
+  const локальные = кластеры.filter((к) => Math.abs(к.price - цена) <= atr * 5.5);
+  const пул = локальные.length >= 2 ? локальные : кластеры;
+  const минДистанция = Math.max(допуск * 2, atr * 0.55);
+  const взять = (список: Кластер[], сколько: number, уже: Кластер[]) => {
+    const out: Кластер[] = [];
+    for (const к of список) {
+      if (out.length >= сколько) break;
+      if ([...уже, ...out].some((v) => Math.abs(v.price - к.price) < минДистанция)) continue;
+      out.push(к);
+    }
+    return out;
+  };
+
+  const хаиВыше = пул.filter((к) => к.kind === "high" && к.price > цена);
+  const лоиНиже = пул.filter((к) => к.kind === "low" && к.price < цена);
+  const сопротивления = взять(хаиВыше, 2, []);
+  const поддержки = взять(лоиНиже, 2, сопротивления);
+  let выбранные = [...сопротивления, ...поддержки];
+  if (выбранные.length < лимит) {
+    выбранные = [...выбранные, ...взять(пул, лимит - выбранные.length, выбранные)];
+  }
+
+  return выбранные.slice(0, лимит).map((к) => ({ time: к.time, price: к.price, kind: к.kind }));
+}
+
+function какМс(время: number): number {
+  if (!Number.isFinite(время) || время <= 0) return Date.now();
+  return время < 10_000_000_000 ? время * 1000 : время;
+}
+
+function открытиеСвечи(мс: number, тф: Таймфрейм): number {
+  const шаг = ШАГ_МС[тф];
+  return Math.floor(какМс(мс) / шаг) * шаг;
+}
+
+const ОТСТУП_СПРАВА = 14;
+
+type ВидГрафика = { spacing: number; позиция: number };
+
+function ключВида(символ: string, тф: string) {
+  return `вид-графика:${символ}:${тф}`;
+}
+
+function читатьВид(символ: string, тф: string): ВидГрафика | null {
+  try {
+    const сырой = window.localStorage.getItem(ключВида(символ, тф));
+    if (!сырой) return null;
+    const з = JSON.parse(сырой) as ВидГрафика;
+    if (!Number.isFinite(з.spacing) || !Number.isFinite(з.позиция)) return null;
+    return з;
+  } catch {
+    return null;
+  }
+}
+
+function писатьВид(символ: string, тф: string, вид: ВидГрафика) {
+  window.localStorage.setItem(ключВида(символ, тф), JSON.stringify(вид));
+}
+
+function какОбъект(значение: unknown): Record<string, unknown> {
+  if (Array.isArray(значение)) return (значение[0] as Record<string, unknown>) ?? {};
+  if (значение && typeof значение === "object") return значение as Record<string, unknown>;
+  return {};
+}
+
+function числоСчёта(значение: unknown, запас = 0): number {
+  const n = Number(значение);
+  return Number.isFinite(n) ? n : запас;
+}
+
+function ордерИзWs(сырой: Record<string, unknown>): ОрдерТерминала | null {
+  const id = String(сырой.orderID ?? сырой.orderId ?? сырой.i ?? "");
+  const символ = String(сырой.symbol ?? сырой.s ?? "");
+  if (!id || !символ) return null;
+  return {
+    id,
+    символ,
+    сторона: String(сырой.side ?? сырой.S ?? "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY",
+    позиция: String(сырой.positionSide ?? сырой.ps ?? "BOTH"),
+    тип: String(сырой.type ?? сырой.o ?? "LIMIT"),
+    цена: числоСчёта(сырой.price ?? сырой.p),
+    стоп: числоСчёта(сырой.stopPrice ?? сырой.sp),
+    колво: числоСчёта(сырой.origQty ?? сырой.q ?? сырой.quantity),
+    статус: String(сырой.status ?? сырой.X ?? сырой.x ?? "NEW"),
+  };
+}
+
+function позицияИзWs(сырой: Record<string, unknown>): ПозицияТерминала | null {
+  const символ = String(сырой.symbol ?? сырой.s ?? "");
+  if (!символ) return null;
+  const колво =
+    числоСчёта(сырой.positionAmt) ||
+    числоСчёта(сырой.pa) ||
+    числоСчёта(сырой.availableAmt) ||
+    числоСчёта(сырой.availableVolume);
+  return {
+    символ,
+    сторона: String(сырой.positionSide ?? сырой.ps ?? (колво < 0 ? "SHORT" : "LONG")),
+    колво,
+    средняя: числоСчёта(сырой.avgPrice ?? сырой.ep ?? сырой.entryPrice),
+    pnl: числоСчёта(сырой.unrealizedProfit ?? сырой.up),
+    плечо: числоСчёта(сырой.leverage, 0),
+    ликвидация: числоСчёта(сырой.liquidationPrice),
+  };
+}
+
+function живойОрдерКлиент(статус: string): boolean {
+  const с = статус.toUpperCase();
+  return с === "" || с === "NEW" || с === "PENDING" || с === "PARTIALLY_FILLED" || с === "LIVE";
+}
+
+function рольОрдераКлиент(тип: string): "лимит" | "tp" | "sl" | "другое" {
+  const т = тип.toUpperCase();
+  if (т.includes("TAKE_PROFIT") || т === "TP") return "tp";
+  if (т.includes("STOP") || т === "SL") return "sl";
+  if (т === "LIMIT") return "лимит";
+  return "другое";
+}
+
+function ценаОрдераКлиент(ордер: ОрдерТерминала): number {
+  return ордер.стоп || ордер.цена;
+}
+
+type ЛинияЦены = { applyOptions: (опции: Record<string, unknown>) => void };
+type СерияЛиний = {
+  createPriceLine: (опции: Record<string, unknown>) => ЛинияЦены;
+  removePriceLine: (линия: ЛинияЦены) => void;
+};
+
+function лонгПозиции(п: ПозицияТерминала): boolean {
+  return п.колво > 0 && !/SHORT/i.test(п.сторона);
+}
+
+function pnlПозиции(п: ПозицияТерминала, цена: number): number {
+  if (п.колво && п.средняя && цена && Math.abs(цена - п.средняя) > Math.max(п.средняя, 1) * 1e-8) {
+    return лонгПозиции(п) ? (цена - п.средняя) * Math.abs(п.колво) : (п.средняя - цена) * Math.abs(п.колво);
+  }
+  return п.pnl;
+}
+
+function форматPnl(значение: number): string {
+  const знак = значение > 0 ? "+" : "";
+  return `${знак}${значение.toFixed(2)}`;
+}
+
+function ключПозиции(п: ПозицияТерминала): string {
+  return `${п.символ}:${п.сторона}`;
+}
+
+type СделкаИстории = {
+  id: string;
+  время: number;
+  символ: string;
+  сторона: string;
+  колво: number;
+  вход: number;
+  выход: number;
+  pnl: number;
+  комиссия: number;
+};
+
+function форматВремениЕкб(мс: number): string {
+  if (!мс) return "—";
+  const дата = new Date(мс + СМЕЩЕНИЕ_ЕКБ);
+  const п = (n: number) => String(n).padStart(2, "0");
+  return `${п(дата.getUTCHours())}:${п(дата.getUTCMinutes())} ${п(дата.getUTCDate())}.${п(дата.getUTCMonth() + 1)}`;
+}
+
+function сторонаСделки(сторона: string): string {
+  if (/SHORT/i.test(сторона)) return "Short";
+  if (/LONG/i.test(сторона)) return "Long";
+  if (/SELL/i.test(сторона)) return "Sell";
+  if (/BUY/i.test(сторона)) return "Buy";
+  return "—";
+}
+
+function История({ режим, символы }: { режим: Режим; символы: string[] }) {
+  const [открыта, setОткрыта] = useState(false);
+  const [сделки, setСделки] = useState<СделкаИстории[]>([]);
+  const [грузим, setГрузим] = useState(false);
+  const [ошибка, setОшибка] = useState("");
+  const ключСимволов = символы.join(",");
+
+  const загрузить = useCallback(async () => {
+    setГрузим(true);
+    try {
+      const params = new URLSearchParams({ режим });
+      if (ключСимволов) params.set("символы", ключСимволов);
+      const ответ = await fetch(`/api/istoria?${params}`, { cache: "no-store" });
+      const json = await ответ.json();
+      setСделки(((json.сделки as СделкаИстории[]) ?? []).filter((с) => с.символ));
+      setОшибка(json.ошибка && !json.сделки?.length ? String(json.ошибка) : "");
+    } catch (e) {
+      setОшибка(e instanceof Error ? e.message : "Нет истории");
+    } finally {
+      setГрузим(false);
+    }
+  }, [режим, ключСимволов]);
+
+  useEffect(() => {
+    if (!открыта) return;
+    void загрузить();
+  }, [открыта, загрузить]);
+
+  return (
+    <div className="история-меню">
+      <button className={`история-кнопка ${открыта ? "история-кнопка-он" : ""}`} aria-expanded={открыта} onClick={() => setОткрыта((в) => !в)}>
+        История <span className="история-шеврон">{открыта ? "▴" : "▾"}</span>
+      </button>
+      {открыта ? (
+        <div className="история-панель" role="dialog" aria-label="история сделок">
+          <div className="история-шапка">
+            <span>Сделки · 7 дней</span>
+            <button className="история-свернуть" onClick={() => setОткрыта(false)}>
+              свернуть
+            </button>
+          </div>
+          {грузим ? <div className="история-пусто">загрузка…</div> : null}
+          {ошибка ? <div className="история-ошибка">{ошибка}</div> : null}
+          {!грузим && !сделки.length && !ошибка ? <div className="история-пусто">нет сделок за неделю</div> : null}
+          {сделки.length ? (
+            <>
+              <div className="история-колонки">
+                <span>Время</span>
+                <span>Монета</span>
+                <span>Сторона</span>
+                <span>Кол-во</span>
+                <span>Цена</span>
+                <span>PnL</span>
+              </div>
+              <div className="история-список">
+                {сделки.map((с) => {
+                  const лонг = /LONG|BUY/i.test(с.сторона) && !/SHORT/i.test(с.сторона);
+                  return (
+                    <div key={с.id} className="история-ряд">
+                      <span className="числа история-время">{форматВремениЕкб(с.время)}</span>
+                      <span className="история-монета">{с.символ.replace("-USDT", "")}</span>
+                      <span className={лонг ? "text-emerald-400" : "text-rose-400"}>{сторонаСделки(с.сторона)}</span>
+                      <span className="числа">{с.колво ? с.колво : "—"}</span>
+                      <span className="числа">
+                        {с.вход && с.выход && Math.abs(с.вход - с.выход) > 0
+                          ? `${форматЦены(с.вход)}→${форматЦены(с.выход)}`
+                          : форматЦены(с.выход || с.вход)}
+                      </span>
+                      <span className={`числа ${с.pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>{форматPnl(с.pnl)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function собратьСетку(топ: Монета[], позиции: ПозицияТерминала[], живой: Монета[]): Монета[] {
+  const поСимволу = new Map<string, Монета>();
+  for (const м of живой) поСимволу.set(м.символ, м);
+  for (const м of топ) {
+    const был = поСимволу.get(м.символ);
+    поСимволу.set(м.символ, был ? { ...м, цена: был.цена || м.цена } : м);
+  }
+  for (const п of позиции) {
+    if (поСимволу.has(п.символ)) continue;
+    поСимволу.set(п.символ, {
+      символ: п.символ,
+      цена: п.средняя,
+      изменение24ч: 0,
+      оборотUsdt: 0,
+      волатильность: 0,
+      сделки24ч: 0,
+      корреляцияBtc: 0,
+    });
+  }
+  const символыПозиций: string[] = [];
+  for (const п of позиции) {
+    if (!символыПозиций.includes(п.символ)) символыПозиций.push(п.символ);
+  }
+  const первые = символыПозиций.map((с) => поСимволу.get(с)).filter((м): м is Монета => Boolean(м));
+  const остальные = [...поСимволу.values()].filter((м) => !символыПозиций.includes(м.символ));
+  return [...первые, ...остальные].slice(0, 9);
+}
+
+function ключСчёта(режим: Режим) {
+  return `счёт-биржи:${режим}`;
+}
+
+function событиеСчётаИзПакета(пакет: Record<string, unknown>, n: number): СобытиеСчёта | null {
+  const внутренний = какОбъект(пакет.data);
+  const e = String(пакет.e ?? внутренний.e ?? "");
+  if (e !== "ORDER_TRADE_UPDATE" && e !== "ACCOUNT_UPDATE" && e !== "ORDER_UPDATE") return null;
+  const сыройОрдер = какОбъект(пакет.o ?? внутренний.o ?? пакет.order ?? внутренний.order);
+  const ордер = ордерИзWs(сыройОрдер);
+  const a = какОбъект(пакет.a ?? внутренний.a);
+  const списокП = (Array.isArray(a.P) ? a.P : Array.isArray(a.p) ? a.p : []) as Record<string, unknown>[];
+  const позиции = списокП.map(позицияИзWs).filter((п): п is ПозицияТерминала => Boolean(п));
+  return { n, e: e === "ORDER_UPDATE" ? "ORDER_TRADE_UPDATE" : e, ордер: ордер ?? undefined, позиции };
+}
+
+function цветЗначка(имя: string): string {
+  let х = 2166136261;
+  for (let i = 0; i < имя.length; i += 1) {
+    х ^= имя.charCodeAt(i);
+    х = Math.imul(х, 16777619);
+  }
+  return `hsl(${(х >>> 0) % 360} 62% 44%)`;
+}
+
+function Значок({ база }: { база: string }) {
+  return (
+    <span
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold tracking-wide text-white"
+      style={{ background: цветЗначка(база) }}
+    >
+      {база.slice(0, 2)}
+    </span>
+  );
+}
+
+function Иконка({ база, url }: { база: string; url?: string }) {
+  const [src, setSrc] = useState(url ?? "");
+  useEffect(() => {
+    setSrc(url ?? "");
+  }, [url, база]);
+  if (!src) return <Значок база={база} />;
+  return (
+    <img
+      src={src}
+      alt=""
+      width={24}
+      height={24}
+      className="h-6 w-6 shrink-0 rounded-full bg-slate-800 object-cover"
+      onError={() => setSrc("")}
+    />
+  );
+}
+
+function Карточка({
+  монета,
+  режим,
+  таймфрейм,
+  позиция,
+  ордера = [],
+  onТаймфрейм,
+  onСерия,
+  onПолный,
+}: {
+  монета: Монета;
+  режим: Режим;
+  таймфрейм: Таймфрейм;
+  позиция?: ПозицияТерминала | null;
+  ордера?: ОрдерТерминала[];
+  onТаймфрейм: (тф: Таймфрейм) => void;
+  onСерия: (символ: string, свечи: СерияСвечей | null, объём: СерияОбъёма | null, бар: ЖивойБар | null, ключ?: string) => void;
+  onПолный: () => void;
+}) {
+  const холст = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<import("lightweight-charts").IChartApi | null>(null);
+  const свечиКарточкиRef = useRef<СерияЛиний | null>(null);
+  const линииКарточкиRef = useRef(new Map<string, ЛинияЦены>());
+  const позицияRef = useRef(позиция ?? null);
+  const ордераКарточкиRef = useRef(ордера);
+  const памятьПлотности = useRef<{ цена: number; объём: number; подпись: string; уровень: number } | null>(null);
+  const ценаКартины = useRef(монета.цена);
+  const [картина, setКартина] = useState<КартинаПробоя | null>(null);
+  позицияRef.current = позиция ?? null;
+  ордераКарточкиRef.current = ордера;
+  ценаКартины.current = монета.цена;
+  const имя = монета.символ.replace("-USDT", "");
+  const рост = монета.изменение24ч >= 0;
+  const livePnl = позиция ? pnlПозиции(позиция, монета.цена) : 0;
+  const лонг = позиция ? лонгПозиции(позиция) : true;
+
+  const нарисоватьСделку = useCallback(() => {
+    const свечи = свечиКарточкиRef.current;
+    if (!свечи) return;
+    const нужные = new Set<string>();
+    const добавить = (id: string, price: number, color: string, title: string, lineStyle: number) => {
+      if (!(price > 0)) return;
+      нужные.add(id);
+      const есть = линииКарточкиRef.current.get(id);
+      const опции = {
+        price,
+        color,
+        title,
+        lineWidth: 1 as const,
+        lineStyle,
+        axisLabelVisible: true,
+        axisLabelColor: color,
+        axisLabelTextColor: "#071018",
+      };
+      if (есть) есть.applyOptions(опции);
+      else линииКарточкиRef.current.set(id, свечи.createPriceLine(опции));
+    };
+    const п = позицияRef.current;
+    if (п) {
+      const цвет = livePnl >= 0 ? "#22c55e" : "#f43f5e";
+      добавить("pos", п.средняя, цвет, `${лонгПозиции(п) ? "Long" : "Short"} ${форматPnl(pnlПозиции(п, монета.цена))}`, 0);
+      if (п.ликвидация > 0) добавить("liq", п.ликвидация, "#fb7185", `Liq ${форматЦены(п.ликвидация)}`, 3);
+    }
+    for (const о of ордераКарточкиRef.current) {
+      const роль = рольОрдераКлиент(о.тип);
+      const цена = ценаОрдераКлиент(о);
+      if (роль === "лимит") добавить(`ord-${о.id}`, цена, о.сторона === "BUY" ? "#38bdf8" : "#fb923c", `${о.сторона === "BUY" ? "Buy" : "Sell"} ${форматЦены(цена)}`, 2);
+      else if (роль === "tp") добавить(`ord-${о.id}`, цена, "#22c55e", `TP ${форматЦены(цена)}`, 2);
+      else if (роль === "sl") добавить(`ord-${о.id}`, цена, "#f43f5e", `SL ${форматЦены(цена)}`, 2);
+    }
+    for (const [id, линия] of линииКарточкиRef.current) {
+      if (нужные.has(id)) continue;
+      try {
+        свечи.removePriceLine(линия);
+      } catch {
+        /* */
+      }
+      линииКарточкиRef.current.delete(id);
+    }
+  }, [монета.цена, livePnl]);
+  const нарисоватьСделкуRef = useRef(нарисоватьСделку);
+  нарисоватьСделкуRef.current = нарисоватьСделку;
+
+  useEffect(() => {
+    нарисоватьСделку();
+  }, [нарисоватьСделку, позиция, ордера]);
+
+  useEffect(() => {
+    if (!холст.current) return;
+    let жив = true;
+    let таймерВида = 0;
+    let таймерПлотностей = 0;
+    let слойПодписей: HTMLDivElement | null = null;
+    void (async () => {
+      const { CandlestickSeries, ColorType, HistogramSeries, LastPriceAnimationMode, LineSeries, createChart } = await import("lightweight-charts");
+      if (!жив || !холст.current) return;
+      const вид = читатьВид(монета.символ, таймфрейм);
+      const chart = createChart(холст.current, {
+        autoSize: true,
+        layout: {
+          background: { type: ColorType.Solid, color: "transparent" },
+          textColor: "#7d8d9d",
+          fontSize: 10,
+          attributionLogo: false,
+        },
+        grid: {
+          vertLines: { color: "rgba(255,255,255,0.035)" },
+          horzLines: { color: "rgba(255,255,255,0.035)" },
+        },
+        rightPriceScale: {
+          borderVisible: false,
+          scaleMargins: { top: 0.06, bottom: 0.16 },
+          minimumWidth: 56,
+        },
+        timeScale: {
+          borderVisible: false,
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: ОТСТУП_СПРАВА,
+          barSpacing: вид?.spacing ?? 6,
+          minBarSpacing: 3,
+          shiftVisibleRangeOnNewBar: true,
+          lockVisibleTimeRangeOnResize: true,
+          tickMarkFormatter: (time: unknown) => екбМетка(Number(time)),
+        },
+        crosshair: { mode: 0 },
+        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true },
+        handleScale: { mouseWheel: true, pinch: true },
+      });
+      const формат = точностьЦены(монета.цена);
+      const свечи = chart.addSeries(CandlestickSeries, {
+        upColor: "#22c55e",
+        downColor: "#f43f5e",
+        borderUpColor: "#22c55e",
+        borderDownColor: "#f43f5e",
+        wickUpColor: "#4ade80",
+        wickDownColor: "#fb7185",
+        priceLineVisible: true,
+        lastValueVisible: true,
+        priceLineWidth: 1,
+        priceLineStyle: 2,
+        lastPriceAnimation: LastPriceAnimationMode.OnDataUpdate,
+        priceFormat: { type: "price", ...формат },
+      });
+      свечиКарточкиRef.current = свечи;
+      нарисоватьСделкуRef.current();
+      const объём = chart.addSeries(HistogramSeries, {
+        priceFormat: { type: "volume" },
+        priceScaleId: "volume",
+        lastValueVisible: false,
+        priceLineVisible: false,
+      });
+      chart.priceScale("volume").applyOptions({
+        scaleMargins: { top: 0.84, bottom: 0 },
+        borderVisible: false,
+      });
+      const серииУровней = [0, 1, 2, 3].map(() =>
+        chart.addSeries(LineSeries, {
+          color: "rgba(148,163,184,0.85)",
+          lineWidth: 1,
+          lastValueVisible: false,
+          priceLineVisible: false,
+          crosshairMarkerVisible: false,
+          pointMarkersVisible: false,
+          autoscaleInfoProvider: () => null,
+        })
+      );
+      const серииПлотностей = [0, 1].map(() =>
+        chart.addSeries(LineSeries, {
+          color: "#c084fc",
+          lineWidth: 2,
+          lastValueVisible: false,
+          priceLineVisible: false,
+          crosshairMarkerVisible: false,
+          pointMarkersVisible: false,
+          autoscaleInfoProvider: () => null,
+        })
+      );
+      слойПодписей = document.createElement("div");
+      слойПодписей.className = "плотности-подпись-слой";
+      холст.current.parentElement?.appendChild(слойПодписей);
+      chartRef.current = chart;
+
+      type БарСвечи = { time: UTC; open: number; high: number; low: number; close: number };
+      type БарОбъёма = { time: UTC; value: number; color: string };
+      const рядСвечей: БарСвечи[] = [];
+      const рядОбъёма: БарОбъёма[] = [];
+      let грузимИсторию = false;
+      let естьЕщё = true;
+      let видГотов = false;
+
+      const вБар = (с: Свеча): { свеча: БарСвечи; объём: БарОбъёма } => {
+        const time = Math.floor(какМс(с.время) / 1000) as UTC;
+        return {
+          свеча: { time, open: с.открытие, high: с.максимум, low: с.минимум, close: с.закрытие },
+          объём: {
+            time,
+            value: с.объём,
+            color: с.закрытие >= с.открытие ? "rgba(34,197,94,0.4)" : "rgba(244,63,94,0.4)",
+          },
+        };
+      };
+
+      const применитьВид = () => {
+        const шкала = chart.timeScale();
+        const spacing = вид && вид.spacing >= 3 && вид.spacing <= 40 ? вид.spacing : 6;
+        шкала.applyOptions({ rightOffset: ОТСТУП_СПРАВА, barSpacing: spacing });
+        const n = рядСвечей.length;
+        const поз = вид?.позиция;
+        if (typeof поз === "number" && поз > -n && поз < n + 40) шкала.scrollToPosition(поз, false);
+        else шкала.scrollToPosition(ОТСТУП_СПРАВА, false);
+        const vis = шкала.getVisibleLogicalRange();
+        if (!vis || vis.to - vis.from < 8 || vis.to < 1) шкала.scrollToPosition(ОТСТУП_СПРАВА, false);
+      };
+
+      const сохранитьВид = () => {
+        if (!жив) return;
+        писатьВид(монета.символ, таймфрейм, {
+          spacing: chart.timeScale().options().barSpacing,
+          позиция: chart.timeScale().scrollPosition(),
+        });
+      };
+
+      let меткаУровней: UTC | null = null;
+      const нарисоватьУровни = () => {
+        if (!жив) return;
+        const данные = свечи.data() as БарУровня[];
+        const бары = данные.length ? данные : рядСвечей;
+        const конец = бары[бары.length - 1]?.time;
+        меткаУровней = конец ?? null;
+        const уровни = найтиЛокальныеУровни(бары, 4);
+        for (let i = 0; i < 4; i += 1) {
+          const у = уровни[i];
+          const серия = серииУровней[i];
+          if (!у || !конец || Number(у.time) >= Number(конец)) {
+            серия.setData([]);
+            continue;
+          }
+          серия.applyOptions({
+            color: у.kind === "high" ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)",
+          });
+          серия.setData([
+            { time: у.time, value: у.price },
+            { time: конец, value: у.price },
+          ]);
+        }
+      };
+
+      let текущиеПлотности: { цена: number; объёмUsdt: number }[] = [];
+      const нарисоватьПлотности = (плотности?: { цена: number; объёмUsdt: number }[]) => {
+        if (!жив) return;
+        if (плотности) текущиеПлотности = плотности;
+        const данные = свечи.data() as БарУровня[];
+        const бары = данные.length ? данные : рядСвечей;
+        const начало = бары[0]?.time;
+        const конец = бары[бары.length - 1]?.time;
+        const метка = бары[Math.max(0, бары.length - 8)]?.time ?? конец;
+        const хвост = бары.slice(-100);
+        let мин = Infinity;
+        let макс = -Infinity;
+        for (const б of хвост) {
+          if (б.low < мин) мин = б.low;
+          if (б.high > макс) макс = б.high;
+        }
+        const запас = Number.isFinite(мин) && Number.isFinite(макс) ? (макс - мин) * 0.06 : 0;
+        const вКадре = текущиеПлотности.filter((п) => п.цена >= мин - запас && п.цена <= макс + запас);
+        const топ = (вКадре.length ? вКадре : текущиеПлотности).slice(0, 2);
+        const итог = разобратьКартину(бары, текущиеПлотности, памятьПлотности.current, найтиЛокальныеУровни(бары, 4), ценаКартины.current, Boolean(плотности));
+        if (плотности) памятьПлотности.current = итог.память;
+        setКартина((было) => (было?.текст === итог.текст && было.тон === итог.тон && было.показывать === итог.показывать ? было : итог));
+        if (слойПодписей) слойПодписей.replaceChildren();
+        for (const серия of серииПлотностей) серия.setData([]);
+        if (!начало || !конец || Number(начало) >= Number(конец)) return;
+        const видимый = chart.timeScale().getVisibleLogicalRange();
+        const ширинаХолста = холст.current?.clientWidth ?? 0;
+        const точки = топ
+          .map((п) => {
+            const y = свечи.priceToCoordinate(п.цена);
+            return y == null ? null : { п, y };
+          })
+          .filter((т): т is { п: { цена: number; объёмUsdt: number }; y: number } => Boolean(т))
+          .sort((а, б) => а.y - б.y);
+        const близко = точки.length === 2 && Math.abs(точки[0].y - точки[1].y) < 26;
+        for (let i = 0; i < точки.length; i += 1) {
+          серииПлотностей[i].setData([
+            { time: начало, value: точки[i].п.цена },
+            { time: конец, value: точки[i].п.цена },
+          ]);
+          const доля = близко ? (i === 0 ? 0.46 : 0.8) : 0.7;
+          const logical = видимый ? видимый.from + (видимый.to - видимый.from) * доля : null;
+          let x = logical != null ? chart.timeScale().logicalToCoordinate(logical) : null;
+          if (x == null && метка) x = chart.timeScale().timeToCoordinate(метка);
+          if (x == null || !слойПодписей) continue;
+          if (ширинаХолста > 40) x = Math.max(36, Math.min(ширинаХолста - 8, x));
+          const подпись = document.createElement("div");
+          подпись.className = "плотность-метка";
+          подпись.textContent = форматПлотности(точки[i].п.объёмUsdt);
+          подпись.style.left = `${Math.round(x)}px`;
+          подпись.style.top = `${Math.round(точки[i].y)}px`;
+          слойПодписей.appendChild(подпись);
+        }
+      };
+
+      const обновитьПлотности = async () => {
+        if (!жив) return;
+        try {
+          const ответ = await fetch(`/api/stakan?символ=${монета.символ}`, { cache: "no-store" });
+          const json = await ответ.json();
+          if (!жив || json.ошибка) return;
+          нарисоватьПлотности((json.плотности as { цена: number; объёмUsdt: number }[]) ?? []);
+        } catch (ошибка) {
+          console.error("[график] стакан:", ошибка);
+        }
+      };
+
+      const догрузитьИсторию = async () => {
+        if (!жив || грузимИсторию || !естьЕщё || рядСвечей.length === 0) return;
+        грузимИсторию = true;
+        const до = Number(рядСвечей[0].time) * 1000;
+        try {
+          const ответ = await fetch(
+            `/api/svechi?символ=${монета.символ}&таймфрейм=${таймфрейм}&режим=${режим}&лимит=240&до=${до}`,
+            { cache: "no-store" }
+          );
+          const json = await ответ.json();
+          if (!жив || json.ошибка) return;
+          const старше = ((json.свечи as Свеча[]) ?? [])
+            .map(вБар)
+            .filter((б) => б.свеча.time < рядСвечей[0].time);
+          естьЕщё = Boolean(json.естьЕщё) && старше.length > 0;
+          if (!старше.length) return;
+          const было = chart.timeScale().getVisibleLogicalRange();
+          рядСвечей.unshift(...старше.map((б) => б.свеча));
+          рядОбъёма.unshift(...старше.map((б) => б.объём));
+          свечи.setData(рядСвечей);
+          объём.setData(рядОбъёма);
+          нарисоватьУровни();
+          нарисоватьПлотности();
+          if (было) {
+            chart.timeScale().setVisibleLogicalRange({
+              from: было.from + старше.length,
+              to: было.to + старше.length,
+            });
+          }
+          console.log(`[график] история ${монета.символ} +${старше.length}`);
+        } catch (ошибка) {
+          console.error("[график] история:", ошибка);
+        } finally {
+          грузимИсторию = false;
+        }
+      };
+
+      const наСдвиг = (диапазон: { from: number; to: number } | null) => {
+        if (!диапазон || !видГотов) return;
+        window.clearTimeout(таймерВида);
+        таймерВида = window.setTimeout(сохранитьВид, 280);
+        нарисоватьПлотности();
+        const сведения = свечи.barsInLogicalRange(диапазон);
+        if (сведения && сведения.barsBefore < 12 && сведения.barsAfter > 5) void догрузитьИсторию();
+      };
+
+      const ответ = await fetch(
+        `/api/svechi?символ=${монета.символ}&таймфрейм=${таймфрейм}&режим=${режим}&лимит=240`,
+        { cache: "no-store" }
+      );
+      const json = await ответ.json();
+      if (!жив || json.ошибка) return;
+      for (const с of (json.свечи as Свеча[]) ?? []) {
+        const б = вБар(с);
+        рядСвечей.push(б.свеча);
+        рядОбъёма.push(б.объём);
+      }
+      свечи.setData(рядСвечей);
+      объём.setData(рядОбъёма);
+      нарисоватьУровни();
+      применитьВид();
+      chart.timeScale().subscribeVisibleLogicalRangeChange(наСдвиг);
+      let картинаТаймер = 0;
+      const освежитьКартину = () => {
+        const сейчас = Date.now();
+        if (сейчас - картинаТаймер < 350) return;
+        картинаТаймер = сейчас;
+        const данные = свечи.data() as БарУровня[];
+        const барыКартины = данные.length ? данные : рядСвечей;
+        const итог = разобратьКартину(барыКартины, текущиеПлотности, памятьПлотности.current, найтиЛокальныеУровни(барыКартины, 4), ценаКартины.current, false);
+        setКартина((было) => (было?.текст === итог.текст && было.тон === итог.тон && было.показывать === итог.показывать ? было : итог));
+      };
+      свечи.subscribeDataChanged((scope) => {
+        if (!жив || scope === "full") return;
+        const last = свечи.data().at(-1) as БарУровня | undefined;
+        if (!last) return;
+        if (last.time !== меткаУровней) {
+          нарисоватьУровни();
+          нарисоватьПлотности();
+          return;
+        }
+        освежитьКартину();
+      });
+      освежитьКартину();
+      window.setTimeout(() => {
+        if (жив) видГотов = true;
+      }, 80);
+
+      const последняя = рядСвечей[рядСвечей.length - 1];
+      const бар: ЖивойБар | null = последняя
+        ? {
+            time: последняя.time,
+            open: последняя.open,
+            high: последняя.high,
+            low: последняя.low,
+            close: последняя.close,
+            volume: рядОбъёма[рядОбъёма.length - 1]?.value ?? 0,
+          }
+        : null;
+      onСерия(монета.символ, свечи, объём, бар);
+      void обновитьПлотности();
+      таймерПлотностей = window.setInterval(() => void обновитьПлотности(), 4000);
+    })();
+    return () => {
+      жив = false;
+      window.clearTimeout(таймерВида);
+      window.clearInterval(таймерПлотностей);
+      слойПодписей?.remove();
+      слойПодписей = null;
+      try {
+        const chart = chartRef.current;
+        if (chart) {
+          писатьВид(монета.символ, таймфрейм, {
+            spacing: chart.timeScale().options().barSpacing,
+            позиция: chart.timeScale().scrollPosition(),
+          });
+        }
+      } catch {
+        /* график уже снят */
+      }
+      onСерия(монета.символ, null, null, null);
+      свечиКарточкиRef.current = null;
+      линииКарточкиRef.current.clear();
+      chartRef.current?.remove();
+      chartRef.current = null;
+    };
+  }, [монета.символ, таймфрейм, режим, onСерия]);
+
+  return (
+    <article className={`карточка ${позиция ? "карточка-позиция" : ""}`}>
+      <header className="шапка">
+        <div className="шапка-ряд">
+          <Иконка база={имя} url={монета.иконка} />
+          <div className="min-w-0 truncate text-[13px] font-semibold">{имя}</div>
+          <div className={`числа ml-1 text-[13px] font-semibold ${рост ? "text-emerald-400" : "text-rose-400"}`}>
+            {форматЦены(монета.цена)}
+          </div>
+          <div className={`числа text-[11px] ${цветИзм(монета.изменение24ч)}`}>{монета.изменение24ч.toFixed(2)}%</div>
+          <div className="ml-auto flex items-center">
+            {ТАЙМФРЕЙМЫ.map((тф) => (
+              <button key={тф} className="тф" data-on={таймфрейм === тф} onClick={() => onТаймфрейм(тф)}>
+                {тф}
+              </button>
+            ))}
+            <button className="полный" aria-label="полноэкранный график" title="Торговый график" onClick={onПолный}>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        {картина?.показывать ? <div className={`картина числа картина-${картина.тон}${картина.вниз ? " картина-вниз" : ""}`}>{картина.текст}</div> : null}
+        {позиция ? (
+          <div className={`карточка-сделка числа ${livePnl >= 0 ? "карточка-сделка-плюс" : "карточка-сделка-минус"}`}>
+            <span className="карточка-сделка-сторона">{лонг ? "Long" : "Short"} {позиция.плечо || ""}{позиция.плечо ? "x" : ""}</span>
+            <span>Кол-во {Math.abs(позиция.колво)}</span>
+            <span>Ср. {форматЦены(позиция.средняя)}</span>
+            <span className="карточка-сделка-pnl">PnL {форматPnl(livePnl)}</span>
+            {ордера.some((о) => рольОрдераКлиент(о.тип) === "tp") ? <span>TP</span> : null}
+            {ордера.some((о) => рольОрдераКлиент(о.тип) === "sl") ? <span>SL</span> : null}
+          </div>
+        ) : null}
+        <div className="метрики числа">
+          <span>Об <span className="text-slate-200">{форматЧисла(монета.оборотUsdt)}</span></span>
+          <span>Изм <span className={цветИзм(монета.изменение24ч)}>{монета.изменение24ч.toFixed(2)}%</span></span>
+          <span>Вол <span className="text-slate-200">{монета.волатильность.toFixed(2)}%</span></span>
+          {монета.сделки24ч > 0 ? (
+            <span>Сд <span className="text-slate-200">{форматЧисла(монета.сделки24ч)}</span></span>
+          ) : null}
+          <span>
+            Корр <span className={Math.abs(монета.корреляцияBtc) < 0.45 ? "text-emerald-400" : "text-slate-200"}>{монета.корреляцияBtc.toFixed(2)}</span>
+          </span>
+        </div>
+      </header>
+      <div className="график">
+        <div ref={холст} className="график-холст" />
+      </div>
+    </article>
+  );
+}
+
+export default function Страница() {
+  const [режим, setРежим] = useState<Режим>("demo");
+  const [рынок, setРынок] = useState<Монета[]>([]);
+  const [тф, setТф] = useState<Record<string, Таймфрейм>>({});
+  const [баланс, setБаланс] = useState({ эквити: 0, доступно: 0, нереализовано: 0 });
+  const [поток, setПоток] = useState(false);
+  const [пинг, setПинг] = useState<number | null>(null);
+  const [полный, setПолный] = useState<string | null>(null);
+  const [стартГрафика, setСтартГрафика] = useState<{
+    символ: string;
+    свечи: { time: number; open: number; high: number; low: number; close: number }[];
+    объём: { time: number; value: number; color?: string }[];
+  } | null>(null);
+  const [событиеСчёта, setСобытиеСчёта] = useState<СобытиеСчёта | null>(null);
+  const [позиции, setПозиции] = useState<ПозицияТерминала[]>([]);
+  const [ордера, setОрдера] = useState<ОрдерТерминала[]>([]);
+  const тфRef = useRef(тф);
+  const топRef = useRef<Монета[]>([]);
+  const позицииRef = useRef<ПозицияТерминала[]>([]);
+  const ордераRef = useRef<ОрдерТерминала[]>([]);
+  const серииСвечей = useRef<Record<string, СерияСвечей | null>>({});
+  const серииОбъёма = useRef<Record<string, СерияОбъёма | null>>({});
+  const последние = useRef<Record<string, ЖивойБар | null>>({});
+  const ценыОжидание = useRef<Record<string, number>>({});
+  const кадрЦен = useRef(0);
+  const счётНомер = useRef(0);
+  const счётЗапрос = useRef(0);
+  const счётДебаунс = useRef(0);
+
+  useEffect(() => {
+    тфRef.current = тф;
+  }, [тф]);
+
+  useEffect(() => {
+    позицииRef.current = позиции;
+    ордераRef.current = ордера;
+  }, [позиции, ордера]);
+
+  const выложитьСетку = useCallback((топ?: Монета[], поз?: ПозицияТерминала[]) => {
+    const следующийТоп = топ ?? топRef.current;
+    const следующиеПоз = поз ?? позицииRef.current;
+    if (топ) топRef.current = топ;
+    if (поз) позицииRef.current = поз;
+    setРынок((живой) => собратьСетку(следующийТоп, следующиеПоз, живой));
+  }, []);
+
+  const запомнитьСерию = useCallback((символ: string, свечи: СерияСвечей | null, объём: СерияОбъёма | null, бар: ЖивойБар | null, ключ?: string) => {
+    const k = ключ ?? символ;
+    серииСвечей.current[k] = свечи;
+    серииОбъёма.current[k] = объём;
+    if (!свечи) {
+      delete серииСвечей.current[k];
+      delete серииОбъёма.current[k];
+      if (!ключ) delete последние.current[символ];
+      return;
+    }
+    const живой = последние.current[символ];
+    if (бар && живой && живой.time === бар.time) {
+      const смешанный: ЖивойБар = {
+        time: бар.time,
+        open: бар.open,
+        high: Math.max(бар.high, живой.high),
+        low: Math.min(бар.low, живой.low),
+        close: живой.close,
+        volume: Math.max(бар.volume, живой.volume),
+      };
+      последние.current[символ] = смешанный;
+      свечи.update({
+        time: смешанный.time,
+        open: смешанный.open,
+        high: смешанный.high,
+        low: смешанный.low,
+        close: смешанный.close,
+      });
+      объём?.update({
+        time: смешанный.time,
+        value: смешанный.volume,
+        color: смешанный.close >= смешанный.open ? "rgba(34,197,94,0.4)" : "rgba(244,63,94,0.4)",
+      });
+    } else if (живой && бар && живой.time > бар.time) {
+      свечи.update({
+        time: живой.time,
+        open: живой.open,
+        high: живой.high,
+        low: живой.low,
+        close: живой.close,
+      });
+    } else if (бар) {
+      последние.current[символ] = бар;
+    }
+  }, []);
+
+  const слитьЦену = useCallback((символ: string, цена: number) => {
+    ценыОжидание.current[символ] = цена;
+    if (кадрЦен.current) return;
+    кадрЦен.current = window.requestAnimationFrame(() => {
+      кадрЦен.current = 0;
+      const пачка = ценыОжидание.current;
+      ценыОжидание.current = {};
+      setРынок((текущий) =>
+        текущий.map((м) => (пачка[м.символ] != null ? { ...м, цена: пачка[м.символ] } : м))
+      );
+    });
+  }, []);
+
+  const применитьТик = useCallback((символ: string, цена: number, объём: number, времяМс: number) => {
+    if (!цена) return;
+    const текущийТф = тфRef.current[символ] ?? "5m";
+    const time = Math.floor(открытиеСвечи(времяМс, текущийТф) / 1000) as UTC;
+    const был = последние.current[символ];
+    let бар: ЖивойБар;
+    if (!был || был.time < time) {
+      бар = { time, open: цена, high: цена, low: цена, close: цена, volume: объём };
+    } else if (был.time === time) {
+      бар = {
+        time,
+        open: был.open,
+        high: Math.max(был.high, цена),
+        low: Math.min(был.low, цена),
+        close: цена,
+        volume: объём > 0 ? был.volume + объём : был.volume,
+      };
+    } else {
+      return;
+    }
+    последние.current[символ] = бар;
+    const свеча = { time: бар.time, open: бар.open, high: бар.high, low: бар.low, close: бар.close };
+    const столбик = { time: бар.time, value: бар.volume, color: бар.close >= бар.open ? "rgba(34,197,94,0.4)" : "rgba(244,63,94,0.4)" };
+    серииСвечей.current[символ]?.update(свеча);
+    серииСвечей.current[`${символ}#т`]?.update(свеча);
+    серииОбъёма.current[символ]?.update(столбик);
+    серииОбъёма.current[`${символ}#т`]?.update(столбик);
+    слитьЦену(символ, цена);
+  }, [слитьЦену]);
+
+  const загрузитьРынок = useCallback(async (текущийРежим: Режим) => {
+    try {
+      const ответ = await fetch(`/api/rynok?режим=${текущийРежим}`, { cache: "no-store" });
+      const json = await ответ.json();
+      if (json.ошибка) throw new Error(json.ошибка);
+      const монеты = (json.монеты as Монета[]) ?? [];
+      топRef.current = монеты.slice(0, 9);
+      выложитьСетку(топRef.current, позицииRef.current);
+      setТф((прошлый) => {
+        let изменился = false;
+        const следующий = { ...прошлый };
+        for (const монета of [...монеты.slice(0, 9), ...позицииRef.current]) {
+          const символ = "символ" in монета ? монета.символ : "";
+          if (символ && !следующий[символ]) {
+            следующий[символ] = "5m";
+            изменился = true;
+          }
+        }
+        return изменился ? следующий : прошлый;
+      });
+      console.log("[фронт] топ-9", монеты.map((м) => м.символ).join(", "));
+    } catch (ошибка) {
+      console.error("[фронт] рынок:", ошибка);
+    }
+  }, [выложитьСетку]);
+
+  const загрузитьБаланс = useCallback(async (текущийРежим: Режим) => {
+    try {
+      const ответ = await fetch(`/api/balans?режим=${текущийРежим}`, { cache: "no-store" });
+      const json = await ответ.json();
+      setБаланс({
+        эквити: Number(json.эквити ?? 0),
+        доступно: Number(json.доступно ?? 0),
+        нереализовано: Number(json.нереализовано ?? 0),
+      });
+    } catch (ошибка) {
+      console.error("[фронт] баланс:", ошибка);
+    }
+  }, []);
+
+  const загрузитьСчёт = useCallback(async (текущийРежим: Режим) => {
+    const мой = ++счётЗапрос.current;
+    try {
+      const известные = [...new Set(позицииRef.current.map((п) => п.символ))];
+      const params = new URLSearchParams({ режим: текущийРежим });
+      if (известные.length) params.set("проверить", известные.join(","));
+      const ответ = await fetch(`/api/torg?${params}`, { cache: "no-store" });
+      const json = await ответ.json();
+      if (мой !== счётЗапрос.current) return;
+      if (json.ошибка) throw new Error(json.ошибка);
+      const поз = ((json.позиции as ПозицияТерминала[]) ?? []).filter((п) => п.колво);
+      const орд = ((json.ордера as ОрдерТерминала[]) ?? []).filter((о) => живойОрдерКлиент(о.статус));
+      setПозиции(поз);
+      setОрдера(орд);
+      позицииRef.current = поз;
+      ордераRef.current = орд;
+      выложитьСетку(топRef.current, поз);
+      window.localStorage.setItem(ключСчёта(текущийРежим), JSON.stringify({ позиции: поз, ордера: орд, время: Date.now() }));
+      console.log("[счёт] синхрон", поз.map((п) => п.символ).join(",") || "пусто");
+    } catch (ошибка) {
+      if (мой !== счётЗапрос.current) return;
+      console.error("[фронт] счёт:", ошибка);
+    }
+  }, [выложитьСетку]);
+
+  const запроситьСчёт = useCallback(
+    (текущийРежим: Режим) => {
+      window.clearTimeout(счётДебаунс.current);
+      счётДебаунс.current = window.setTimeout(() => void загрузитьСчёт(текущийРежим), 500);
+    },
+    [загрузитьСчёт]
+  );
+
+  useEffect(() => {
+    const сохранённый = window.localStorage.getItem("режим-биржи");
+    if (сохранённый === "live" || сохранённый === "demo") setРежим(сохранённый);
+    try {
+      const сырой = window.localStorage.getItem("таймфреймы");
+      if (сырой) {
+        const з = JSON.parse(сырой) as Record<string, Таймфрейм>;
+        if (з && typeof з === "object") setТф(з);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem("режим-биржи", режим);
+    if (Object.keys(тф).length) window.localStorage.setItem("таймфреймы", JSON.stringify(тф));
+  }, [режим, тф]);
+
+  useEffect(() => {
+    try {
+      const сырой = window.localStorage.getItem(ключСчёта(режим));
+      if (!сырой) return;
+      const кэш = JSON.parse(сырой) as { позиции?: ПозицияТерминала[]; ордера?: ОрдерТерминала[] };
+      const поз = (кэш.позиции ?? []).filter((п) => п.колво);
+      const орд = (кэш.ордера ?? []).filter((о) => живойОрдерКлиент(о.статус));
+      setПозиции(поз);
+      setОрдера(орд);
+      позицииRef.current = поз;
+      ордераRef.current = орд;
+      if (поз.length) выложитьСетку(топRef.current, поз);
+    } catch {
+      /* ignore */
+    }
+  }, [режим, выложитьСетку]);
+
+  useEffect(() => {
+    void загрузитьРынок(режим);
+    void загрузитьБаланс(режим);
+    void загрузитьСчёт(режим);
+    const рынокТаймер = window.setInterval(() => void загрузитьРынок(режим), 5 * 60 * 1000);
+    const балансТаймер = window.setInterval(() => void загрузитьБаланс(режим), 20_000);
+    const счётТаймер = window.setInterval(() => void загрузитьСчёт(режим), 4000);
+    const наЯвь = () => {
+      if (!document.hidden) void загрузитьСчёт(режим);
+    };
+    window.addEventListener("focus", наЯвь);
+    document.addEventListener("visibilitychange", наЯвь);
+    return () => {
+      window.clearInterval(рынокТаймер);
+      window.clearInterval(балансТаймер);
+      window.clearInterval(счётТаймер);
+      window.clearTimeout(счётДебаунс.current);
+      window.removeEventListener("focus", наЯвь);
+      document.removeEventListener("visibilitychange", наЯвь);
+    };
+  }, [режим, загрузитьРынок, загрузитьБаланс, загрузитьСчёт]);
+
+  const разобратьПакет = useCallback((текст: string) => {
+    try {
+      const пакет = JSON.parse(текст) as {
+        служебное?: string;
+        dataType?: string;
+        e?: string;
+        a?: { B?: { a?: string; wb?: string; cw?: string }[] };
+        data?: unknown;
+      };
+      if (пакет.служебное === "онлайн") {
+        setПоток(true);
+        return;
+      }
+      if (пакет.e === "ACCOUNT_UPDATE" || пакет.e === "ORDER_TRADE_UPDATE" || пакет.e === "ORDER_UPDATE" || (пакет.data && typeof пакет.data === "object" && "e" in (пакет.data as object))) {
+        счётНомер.current += 1;
+        const событие = событиеСчётаИзПакета(пакет as Record<string, unknown>, счётНомер.current);
+        if (событие) {
+          if (событие.e === "ACCOUNT_UPDATE") {
+            const usdt = пакет.a?.B?.find((б) => б.a === "USDT" || б.a === "VST") ??
+              ((пакет as { data?: { a?: { B?: { a?: string; wb?: string; cw?: string }[] } } }).data?.a?.B ?? []).find((б) => б.a === "USDT" || б.a === "VST");
+            if (usdt) {
+              setБаланс((прошлый) => ({
+                ...прошлый,
+                эквити: Number(usdt.cw ?? usdt.wb ?? прошлый.эквити),
+              }));
+            }
+            if (событие.позиции?.length) {
+              setПозиции((прошлые) => {
+                const карта = new Map(прошлые.map((п) => [ключПозиции(п), п]));
+                for (const п of событие.позиции!) {
+                  if (!п.колво) карта.delete(ключПозиции(п));
+                  else карта.set(ключПозиции(п), п);
+                }
+                const след = [...карта.values()];
+                позицииRef.current = след;
+                return след;
+              });
+              выложитьСетку();
+            }
+            void запроситьСчёт(режим);
+          }
+          if (событие.ордер) {
+            const ордер = событие.ордер;
+            setОрдера((прошлые) => {
+              const без = прошлые.filter((о) => о.id !== ордер.id);
+              const след = живойОрдерКлиент(ордер.статус) ? [...без, ордер] : без;
+              ордераRef.current = след;
+              return след;
+            });
+            if (/FILL|CANCELED|CANCELLED|EXPIRED/i.test(ордер.статус)) void запроситьСчёт(режим);
+          }
+          setСобытиеСчёта(событие);
+          return;
+        }
+      }
+      if (пакет.e === "ACCOUNT_UPDATE") {
+        const usdt = пакет.a?.B?.find((б) => б.a === "USDT" || б.a === "VST");
+        if (usdt) {
+          setБаланс((прошлый) => ({
+            ...прошлый,
+            эквити: Number(usdt.cw ?? usdt.wb ?? прошлый.эквити),
+          }));
+        }
+        return;
+      }
+      const тип = пакет.dataType ?? "";
+      const сырые = пакет.data;
+      if (!тип || сырые == null) return;
+      if (тип.endsWith("@ticker")) {
+        const данные = какОбъект(сырые);
+        const пара = String(данные.s ?? тип.split("@")[0]);
+        const цена = Number(данные.c);
+        setРынок((текущий) =>
+          текущий.map((м) =>
+            м.символ === пара
+              ? {
+                  ...м,
+                  цена: цена || м.цена,
+                  изменение24ч: Number(данные.P ?? м.изменение24ч),
+                  оборотUsdt: Number(данные.q ?? м.оборотUsdt) || м.оборотUsdt,
+                }
+              : м
+          )
+        );
+        if (цена) применитьТик(пара, цена, 0, Number(данные.E ?? Date.now()));
+      } else if (тип.endsWith("@lastPrice")) {
+        const данные = какОбъект(сырые);
+        const пара = String(данные.s ?? тип.split("@")[0]);
+        const цена = Number(данные.c ?? данные.p);
+        применитьТик(пара, цена, 0, Number(данные.T ?? Date.now()));
+      } else if (тип.endsWith("@trade")) {
+        const пара = тип.split("@")[0];
+        const список = Array.isArray(сырые) ? сырые : [сырые];
+        for (const элемент of список) {
+          const данные = какОбъект(элемент);
+          применитьТик(пара, Number(данные.p), Number(данные.q ?? 0), Number(данные.T ?? Date.now()));
+        }
+      } else if (тип.includes("@kline_")) {
+        const пара = тип.split("@")[0];
+        const нужный = тфRef.current[пара] ?? "5m";
+        if (!тип.includes(`kline_${нужный}`)) return;
+        const список = Array.isArray(сырые) ? сырые : [сырые];
+        for (const элемент of список) {
+          const к = какОбъект((элемент as { K?: unknown }).K ?? элемент);
+          const сыроеВремя = Number(к.t ?? к.T);
+          if (!сыроеВремя) continue;
+          const time = Math.floor(открытиеСвечи(сыроеВремя, нужный) / 1000) as UTC;
+          const живой = последние.current[пара];
+          const бар: ЖивойБар = {
+            time,
+            open: Number(к.o ?? к.open),
+            high: Math.max(Number(к.h ?? к.high), живой?.time === time ? живой.high : 0),
+            low: (() => {
+              const лой = Number(к.l ?? к.low);
+              return живой?.time === time ? Math.min(лой, живой.low) : лой;
+            })(),
+            close: живой?.time === time ? живой.close : Number(к.c ?? к.close),
+            volume: Math.max(Number(к.v ?? к.volume), живой?.time === time ? живой.volume : 0),
+          };
+          последние.current[пара] = бар;
+          const свеча = { time: бар.time, open: бар.open, high: бар.high, low: бар.low, close: бар.close };
+          const столбик = { time: бар.time, value: бар.volume, color: бар.close >= бар.open ? "rgba(34,197,94,0.4)" : "rgba(244,63,94,0.4)" };
+          серииСвечей.current[пара]?.update(свеча);
+          серииСвечей.current[`${пара}#т`]?.update(свеча);
+          серииОбъёма.current[пара]?.update(столбик);
+          серииОбъёма.current[`${пара}#т`]?.update(столбик);
+          слитьЦену(пара, бар.close);
+        }
+      }
+    } catch {
+      /* служебные сообщения */
+    }
+  }, [применитьТик, слитьЦену, запроситьСчёт, режим, выложитьСетку]);
+
+  const разобратьRef = useRef(разобратьПакет);
+  разобратьRef.current = разобратьПакет;
+
+  const символы = рынок.map((м) => м.символ).join(",");
+  const каналыТф = рынок.map((м) => `${м.символ}@kline_${тф[м.символ] ?? "5m"}`).join(",");
+
+  useEffect(() => {
+    if (!символы) return;
+    const список = символы.split(",");
+    const каналы = [...список.map((с) => `${с}@trade`), ...список.map((с) => `${с}@ticker`), ...каналыТф.split(",")];
+    console.log("[поток] подписка тиков", каналы.length);
+    const поток = new EventSource(`/api/potok?каналы=${encodeURIComponent(каналы.join(","))}`);
+    поток.onopen = () => setПоток(true);
+    поток.onmessage = (событие) => разобратьRef.current(событие.data);
+    поток.onerror = () => setПоток(false);
+    return () => поток.close();
+  }, [символы, каналыТф]);
+
+  useEffect(() => {
+    let источник: EventSource | null = null;
+    let listenKey = "";
+    let продление: number | null = null;
+    void (async () => {
+      try {
+        const ответ = await fetch(`/api/balans?режим=${режим}`, { method: "POST" });
+        const json = await ответ.json();
+        if (!json.listenKey) return;
+        listenKey = json.listenKey;
+        источник = new EventSource(`/api/potok?режим=${режим}&listenKey=${encodeURIComponent(listenKey)}`);
+        источник.onmessage = (событие) => разобратьRef.current(событие.data);
+        продление = window.setInterval(() => {
+          void fetch(`/api/balans?режим=${режим}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ listenKey }),
+          });
+        }, 25 * 60 * 1000);
+      } catch (ошибка) {
+        console.error("[поток] счёт:", ошибка);
+      }
+    })();
+    return () => {
+      if (продление) window.clearInterval(продление);
+      источник?.close();
+    };
+  }, [режим]);
+
+  useEffect(() => {
+    let жив = true;
+    const снять = async () => {
+      const старт = performance.now();
+      try {
+        const ответ = await fetch(`/api/ping?режим=${режим}`, { cache: "no-store" });
+        const json = await ответ.json();
+        if (!жив) return;
+        const доСервера = Math.round(performance.now() - старт);
+        const доБиржи = Number(json.пинг);
+        setПинг(Number.isFinite(доБиржи) && доБиржи > 0 ? доБиржи : доСервера);
+      } catch {
+        if (жив) setПинг(null);
+      }
+    };
+    void снять();
+    const таймер = window.setInterval(() => void снять(), 5000);
+    return () => {
+      жив = false;
+      window.clearInterval(таймер);
+    };
+  }, [режим]);
+
+  return (
+    <main className="страница">
+      <header className="шапка-экрана">
+        <div className="flex items-center gap-2">
+          <div className={`h-2.5 w-2.5 shrink-0 rounded-full ${поток ? "bg-emerald-400 shadow-[0_0_12px_#34d399]" : "bg-slate-600"}`} />
+          <span className="text-sm font-semibold tracking-[0.18em]">BINGX</span>
+          <span
+            className={`пинг числа ${пинг == null ? "" : пинг < 180 ? "пинг-ок" : пинг < 400 ? "пинг-средне" : "пинг-плохо"}`}
+            title="задержка сети до BingX"
+          >
+            <span className="пинг-точка" />
+            {пинг == null ? "—" : `${пинг} мс`}
+          </span>
+        </div>
+
+        <div className="ml-auto flex items-center gap-4">
+          <История
+            режим={режим}
+            символы={[...new Set([...рынок.map((м) => м.символ), ...позиции.map((п) => п.символ)])]}
+          />
+          <div className="числа text-right leading-tight">
+            <div className="text-[10px] uppercase tracking-wider text-slate-500">USDT</div>
+            <div className="text-sm font-semibold text-emerald-300">{форматЧисла(баланс.эквити)}</div>
+          </div>
+          <div className="flex h-7 items-center gap-2">
+            <span className={`text-xs ${режим === "demo" ? "text-white" : "text-slate-500"}`}>Demo</span>
+            <button
+              className={`тумблер ${режим === "live" ? "тумблер-он" : ""}`}
+              aria-label="режим"
+              onClick={() => setРежим(режим === "demo" ? "live" : "demo")}
+            >
+              <span className="тумблер-ручка" />
+            </button>
+            <span className={`text-xs ${режим === "live" ? "text-white" : "text-slate-500"}`}>Real</span>
+          </div>
+        </div>
+      </header>
+
+      <section className="сетка">
+        {рынок.map((монета) => (
+          <Карточка
+            key={монета.символ}
+            монета={монета}
+            режим={режим}
+            таймфрейм={тф[монета.символ] ?? "5m"}
+            позиция={позиции.find((п) => п.символ === монета.символ) ?? null}
+            ордера={ордера.filter((о) => о.символ === монета.символ)}
+            onТаймфрейм={(значение) => setТф((прошлый) => ({ ...прошлый, [монета.символ]: значение }))}
+            onСерия={запомнитьСерию}
+            onПолный={() => {
+              const свечи = серииСвечей.current[монета.символ]?.data() ?? [];
+              const объём = серииОбъёма.current[монета.символ]?.data() ?? [];
+              setСтартГрафика({
+                символ: монета.символ,
+                свечи: свечи.map((бар) => ({ time: Number(бар.time), open: бар.open, high: бар.high, low: бар.low, close: бар.close })),
+                объём: объём.map((бар) => ({ time: Number(бар.time), value: бар.value, color: "color" in бар ? String(бар.color ?? "") : "" })),
+              });
+              setПолный(монета.символ);
+            }}
+          />
+        ))}
+      </section>
+      {полный && рынок.some((м) => м.символ === полный) ? (
+        <Терминал
+          монета={рынок.find((м) => м.символ === полный)!}
+          режим={режим}
+          таймфрейм={тф[полный] ?? "5m"}
+          onТаймфрейм={(значение) => setТф((прошлый) => ({ ...прошлый, [полный]: значение }))}
+          onСерия={запомнитьСерию}
+          onЗакрыть={() => setПолный(null)}
+          событиеСчёта={событиеСчёта}
+          счётПозиции={позиции.filter((п) => п.символ === полный)}
+          счётОрдера={ордера.filter((о) => о.символ === полный)}
+          onСчёт={() => void загрузитьСчёт(режим)}
+          стартСвечи={стартГрафика?.символ === полный ? стартГрафика.свечи : []}
+          стартОбъём={стартГрафика?.символ === полный ? стартГрафика.объём : []}
+        />
+      ) : null}
+    </main>
+  );
+}

@@ -1,0 +1,138 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  выставитьОрдер,
+  нормализоватьРежим,
+  отменитьВсеОрдера,
+  отменитьОрдер,
+  поставитьПлечо,
+  переставитьОрдер,
+  снимокСчёта,
+  снимокТорговли,
+} from "@/библиотека/биржа";
+
+const СИМВОЛ = /^[A-Z0-9]{2,15}-USDT$/;
+
+export const dynamic = "force-dynamic";
+
+export async function GET(запрос: NextRequest) {
+  const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
+  const символ = (запрос.nextUrl.searchParams.get("символ") ?? "").toUpperCase();
+  try {
+    if (!символ) {
+      const проверить = (запрос.nextUrl.searchParams.get("проверить") ?? "")
+        .split(",")
+        .map((с) => с.trim().toUpperCase())
+        .filter((с) => СИМВОЛ.test(с));
+      const счёт = await снимокСчёта(режим, проверить);
+      return NextResponse.json(счёт);
+    }
+    if (!СИМВОЛ.test(символ)) {
+      return NextResponse.json({ ошибка: "Неверный символ" }, { status: 400 });
+    }
+    const снимок = await снимокТорговли(режим, символ);
+    return NextResponse.json(снимок);
+  } catch (ошибка) {
+    const сообщение = ошибка instanceof Error ? ошибка.message : "Ошибка снимка";
+    console.error(`[апи/торг] снимок ${символ || "все"}: ${сообщение}`);
+    return NextResponse.json({ ошибка: сообщение }, { status: 502 });
+  }
+}
+
+export async function POST(запрос: NextRequest) {
+  const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
+  const тело = (await запрос.json().catch(() => ({}))) as Record<string, unknown>;
+  const действие = String(тело.действие ?? "");
+  const символ = String(тело.символ ?? "").toUpperCase();
+  if (!СИМВОЛ.test(символ)) {
+    return NextResponse.json({ ошибка: "Неверный символ" }, { status: 400 });
+  }
+  try {
+    if (действие === "лимит") {
+      const данные = await выставитьОрдер(режим, {
+        symbol: символ,
+        side: тело.сторона,
+        positionSide: тело.позиция,
+        type: "LIMIT",
+        price: тело.цена,
+        quantity: тело.колво,
+        timeInForce: "GTC",
+      });
+      return NextResponse.json({ ок: true, ордер: данные });
+    }
+    if (действие === "tp" || действие === "sl") {
+      const stopPrice = Number(тело.цена);
+      const quantity = Number(тело.колво);
+      if (!(stopPrice > 0)) {
+        return NextResponse.json({ ошибка: "Нужна цена TP/SL" }, { status: 400 });
+      }
+      if (!(quantity > 0)) {
+        return NextResponse.json({ ошибка: "Нужно количество позиции для TP/SL" }, { status: 400 });
+      }
+      const общие = {
+        symbol: символ,
+        side: тело.сторона,
+        positionSide: тело.позиция,
+        type: действие === "tp" ? "TAKE_PROFIT_MARKET" : "STOP_MARKET",
+        stopPrice,
+        quantity,
+        workingType: "CONTRACT_PRICE",
+      };
+      let данные;
+      try {
+        данные = await выставитьОрдер(режим, { ...общие, closePosition: "true" });
+      } catch (ошибка) {
+        const текст = ошибка instanceof Error ? ошибка.message : "";
+        if (!/109400|quantity or stopPrice|closePosition|cannot be used with quantity/i.test(текст)) throw ошибка;
+        данные = await выставитьОрдер(режим, { ...общие, reduceOnly: "true" });
+      }
+      return NextResponse.json({ ок: true, ордер: данные });
+    }
+    if (действие === "замена") {
+      const тип = String(тело.тип ?? "LIMIT");
+      const лимит = тип === "LIMIT";
+      const данные = await переставитьОрдер(режим, {
+        symbol: символ,
+        cancelOrderId: String(тело.id ?? ""),
+        side: тело.сторона,
+        positionSide: тело.позиция,
+        type: тип,
+        quantity: тело.колво,
+        price: лимит ? тело.цена : undefined,
+        stopPrice: лимит ? undefined : тело.цена,
+        timeInForce: лимит ? "GTC" : undefined,
+        workingType: лимит ? undefined : "CONTRACT_PRICE",
+      });
+      return NextResponse.json({ ок: true, данные, ордер: данные });
+    }
+    if (действие === "отмена") {
+      await отменитьОрдер(режим, символ, String(тело.id ?? ""));
+      return NextResponse.json({ ок: true });
+    }
+    if (действие === "отменаВсе") {
+      await отменитьВсеОрдера(режим, символ);
+      return NextResponse.json({ ок: true });
+    }
+    if (действие === "закрыть") {
+      await выставитьОрдер(режим, {
+        symbol: символ,
+        side: тело.сторона,
+        positionSide: тело.позиция,
+        type: "MARKET",
+        quantity: тело.колво,
+        closePosition: "true",
+        reduceOnly: "true",
+        workingType: "CONTRACT_PRICE",
+      });
+      return NextResponse.json({ ок: true });
+    }
+    if (действие === "плечо") {
+      await поставитьПлечо(режим, символ, Number(тело.плечо), String(тело.сторона ?? "BOTH"));
+      return NextResponse.json({ ок: true });
+    }
+    return NextResponse.json({ ошибка: "Неизвестное действие" }, { status: 400 });
+  } catch (ошибка) {
+    const сообщение = ошибка instanceof Error ? ошибка.message : "Ошибка ордера";
+    console.error(`[апи/торг] ${действие} ${символ}: ${сообщение}`);
+    return NextResponse.json({ ошибка: сообщение }, { status: 502 });
+  }
+}

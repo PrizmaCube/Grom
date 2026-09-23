@@ -1,0 +1,22 @@
+import { NextRequest, NextResponse } from "next/server";
+import { историяСделок, нормализоватьРежим } from "@/библиотека/биржа";
+
+const СИМВОЛ = /^[A-Z0-9]{2,15}-USDT$/;
+
+export const dynamic = "force-dynamic";
+
+export async function GET(запрос: NextRequest) {
+  const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
+  const символы = (запрос.nextUrl.searchParams.get("символы") ?? "")
+    .split(",")
+    .map((с) => с.trim().toUpperCase())
+    .filter((с) => СИМВОЛ.test(с));
+  try {
+    const сделки = await историяСделок(режим, символы);
+    return NextResponse.json({ сделки });
+  } catch (ошибка) {
+    const сообщение = ошибка instanceof Error ? ошибка.message : "Нет истории";
+    console.error(`[апи/история] ${сообщение}`);
+    return NextResponse.json({ ошибка: сообщение, сделки: [] }, { status: 502 });
+  }
+}

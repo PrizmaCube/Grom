@@ -1,0 +1,1275 @@
+import crypto from "crypto";
+import fs from "fs";
+import net from "net";
+import path from "path";
+
+export type Режим = "demo" | "live";
+
+const БАЗЫ: Record<Режим, { rest: string[]; ws: string }> = {
+  live: {
+    rest: ["https://open-api.bingx.com", "https://open-api.bingx.pro"],
+    ws: "wss://open-api-swap.bingx.com/swap-market",
+  },
+  demo: {
+    rest: ["https://open-api-vst.bingx.com", "https://open-api-vst.bingx.pro"],
+    ws: "wss://vst-open-api-ws.bingx.com/swap-market",
+  },
+};
+
+const ТАЙМФРЕЙМЫ = new Set(["1m", "5m", "15m", "1h"]);
+
+export type Свеча = {
+  время: number;
+  открытие: number;
+  максимум: number;
+  минимум: number;
+  закрытие: number;
+  объём: number;
+  сделки: number;
+};
+
+export type МонетаСкринера = {
+  символ: string;
+  цена: number;
+  изменение24ч: number;
+  изменениеАбс: number;
+  оборотUsdt: number;
+  объёмБазы: number;
+  максимум24ч: number;
+  минимум24ч: number;
+  спредПкт: number;
+  бид: number;
+  аск: number;
+  волатильность: number;
+  сделки24ч: number;
+  корреляцияBtc: number;
+  фандинг: number;
+  открытыйИнтерес: number;
+  балл: number;
+  иконка?: string;
+};
+
+type Тикер = {
+  symbol?: string;
+  lastPrice?: string;
+  priceChangePercent?: string;
+  priceChange?: string;
+  quoteVolume?: string;
+  volume?: string;
+  highPrice?: string;
+  lowPrice?: string;
+  openPrice?: string;
+  bidPrice?: string;
+  askPrice?: string;
+  count?: string | number;
+};
+
+function число(значение: unknown, запас = 0): number {
+  const n = Number(значение);
+  return Number.isFinite(n) ? n : запас;
+}
+
+function сетьИлиТаймаут(ошибка: unknown): boolean {
+  if (ошибка instanceof TypeError) return true;
+  if (ошибка instanceof DOMException && ошибка.name === "AbortError") return true;
+  if (ошибка instanceof Error && (ошибка.name === "TimeoutError" || /fetch|network|timeout|ECONN|ENOTFOUND/i.test(ошибка.message))) {
+    return true;
+  }
+  return false;
+}
+
+function параметрЗапроса(значение: unknown): string | null {
+  if (значение === undefined || значение === null) return null;
+  if (typeof значение === "boolean") return значение ? "true" : "false";
+  if (typeof значение === "number") {
+    if (!Number.isFinite(значение)) return null;
+    const текст = значение.toFixed(16).replace(/\.?0+$/, "");
+    return текст === "-0" ? "0" : текст;
+  }
+  const текст = String(значение);
+  return текст === "" ? null : текст;
+}
+
+function проверитьПараметры(параметры: Record<string, unknown>): void {
+  const запрещено = /[&=?#\r\n]/;
+  for (const [ключ, значение] of Object.entries(параметры)) {
+    const текст = String(значение);
+    if (запрещено.test(текст)) {
+      throw new Error(`Параметр "${ключ}" содержит запрещённый символ`);
+    }
+  }
+}
+
+function jsonБиржи(текст: string): Record<string, unknown> {
+  const безопасный = текст.replace(
+    /"(orderId|orderID|order_id|cancelOrderId|newOrderId|newOrderID|i)"\s*:\s*(\d{15,})/gi,
+    (_всё, ключ: string, id: string) => `"${ключ}":"${id}"`
+  );
+  return JSON.parse(безопасный) as Record<string, unknown>;
+}
+
+export function адресПотока(режим: Режим): string {
+  return БАЗЫ[режим].ws;
+}
+
+export function нормализоватьРежим(значение: string | null | undefined): Режим {
+  return значение === "live" ? "live" : "demo";
+}
+
+export function нормализоватьТаймфрейм(значение: string | null | undefined): string {
+  return ТАЙМФРЕЙМЫ.has(значение ?? "") ? (значение as string) : "5m";
+}
+
+export async function запросБиржи(
+  режим: Режим,
+  метод: "GET" | "POST" | "PUT" | "DELETE",
+  путь: string,
+  параметры: Record<string, unknown> = {},
+  запаснойРежим?: Режим,
+  попытка = 0
+): Promise<unknown> {
+  const ключ = process.env.BINGX_API_KEY ?? "";
+  const секрет = process.env.BINGX_API_SECRET ?? "";
+  if (!ключ || !секрет) {
+    throw new Error("Нет BINGX_API_KEY или BINGX_API_SECRET");
+  }
+
+  const все = Object.fromEntries(
+    Object.entries({ ...параметры, timestamp: Date.now() }).flatMap(([ключ, значение]) => {
+      const текст = параметрЗапроса(значение);
+      return текст == null ? [] : [[ключ, текст]];
+    })
+  );
+  проверитьПараметры(все);
+  const строка = Object.keys(все)
+    .sort()
+    .map((к) => `${к}=${все[к]}`)
+    .join("&");
+  const подпись = crypto.createHmac("sha256", секрет).update(строка).digest("hex");
+  const подписано = `${строка}&signature=${подпись}`;
+
+  const базы = [...БАЗЫ[режим].rest];
+  if (запаснойРежим && запаснойРежим !== режим) {
+    базы.push(...БАЗЫ[запаснойРежим].rest);
+  }
+
+  let последняяОшибка: unknown;
+  for (const база of базы) {
+    try {
+      const url = метод === "GET" || метод === "DELETE" ? `${база}${путь}?${подписано}` : `${база}${путь}`;
+      console.log(`[биржа] ${метод} ${путь} режим=${режим} база=${база}`);
+      const ответ = await fetch(url, {
+        method: метод,
+        headers: {
+          "X-BX-APIKEY": ключ,
+          "X-SOURCE-KEY": "BX-AI-SKILL",
+          ...(метод === "POST" || метод === "PUT" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+        },
+        body: метод === "POST" || метод === "PUT" ? подписано : undefined,
+        cache: "no-store",
+        signal: AbortSignal.timeout(12000),
+      });
+      const текст = await ответ.text();
+      let json: Record<string, unknown>;
+      try {
+        json = jsonБиржи(текст);
+      } catch {
+        throw new Error(`Биржа вернула не JSON: ${текст.slice(0, 180)}`);
+      }
+      if (json.listenKey) return json;
+      if (typeof json.code === "number" && json.code !== 0) {
+        const сообщение = String(json.msg ?? "ошибка");
+        if (json.code === 100410 && попытка < 2) {
+          const метка = сообщение.match(/(\d{13})/);
+          const ждать = метка ? Math.min(Math.max(Number(метка[1]) - Date.now() + 400, 1200), 20000) : 3000;
+          console.warn(`[биржа] лимит 100410, жду ${ждать}мс и повторяю ${путь}`);
+          await new Promise((r) => setTimeout(r, ждать));
+          return запросБиржи(режим, метод, путь, параметры, запаснойРежим, попытка + 1);
+        }
+        throw new Error(`BingX ${json.code}: ${сообщение}`);
+      }
+      if (!ответ.ok) {
+        throw new Error(`HTTP ${ответ.status}: ${текст.slice(0, 180)}`);
+      }
+      return json.data ?? json;
+    } catch (ошибка) {
+      последняяОшибка = ошибка;
+      if (!сетьИлиТаймаут(ошибка) && база !== базы[базы.length - 1]) {
+        const этоПоследняяБазаРежима = база === БАЗЫ[режим].rest[БАЗЫ[режим].rest.length - 1];
+        if (!этоПоследняяБазаРежима) continue;
+        if (!запаснойРежим) throw ошибка;
+        console.warn(`[биржа] основная среда недоступна, пробую запасной режим`);
+        continue;
+      }
+      if (!сетьИлиТаймаут(ошибка) || база === базы[базы.length - 1]) throw ошибка;
+    }
+  }
+  throw последняяОшибка instanceof Error ? последняяОшибка : new Error("Нет ответа биржи");
+}
+
+export function разобратьСвечу(сырая: unknown): Свеча | null {
+  if (Array.isArray(сырая)) {
+    const время = число(сырая[0]);
+    if (!время) return null;
+    return {
+      время,
+      открытие: число(сырая[1]),
+      максимум: число(сырая[2]),
+      минимум: число(сырая[3]),
+      закрытие: число(сырая[4]),
+      объём: число(сырая[5]),
+      сделки: число(сырая[8]),
+    };
+  }
+  if (!сырая || typeof сырая !== "object") return null;
+  const о = сырая as Record<string, unknown>;
+  const время = число(о.time ?? о.openTime ?? о.t);
+  if (!время) return null;
+  return {
+    время,
+    открытие: число(о.open ?? о.o),
+    максимум: число(о.high ?? о.h),
+    минимум: число(о.low ?? о.l),
+    закрытие: число(о.close ?? о.c),
+    объём: число(о.volume ?? о.v),
+    сделки: число(о.count ?? о.n ?? о.trades ?? о.tradeCount),
+  };
+}
+
+export function разобратьСвечи(данные: unknown): Свеча[] {
+  const список = Array.isArray(данные) ? данные : [];
+  const свечи = список.map(разобратьСвечу).filter((с): с is Свеча => Boolean(с));
+  свечи.sort((а, б) => а.время - б.время);
+  const уникальные: Свеча[] = [];
+  for (const свеча of свечи) {
+    const последняя = уникальные[уникальные.length - 1];
+    if (последняя && последняя.время === свеча.время) уникальные[уникальные.length - 1] = свеча;
+    else уникальные.push(свеча);
+  }
+  return уникальные;
+}
+
+async function запросПубличный(путь: string, параметры: Record<string, unknown> = {}): Promise<unknown> {
+  проверитьПараметры(параметры);
+  const строка = Object.keys(параметры)
+    .sort()
+    .map((к) => `${к}=${параметры[к]}`)
+    .join("&");
+  let последняяОшибка: unknown;
+  for (const база of БАЗЫ.live.rest) {
+    try {
+      const url = `${база}${путь}${строка ? `?${строка}` : ""}`;
+      const ответ = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(12000) });
+      const текст = await ответ.text();
+      let json: Record<string, unknown>;
+      try {
+        json = JSON.parse(текст) as Record<string, unknown>;
+      } catch {
+        throw new Error(`Биржа вернула не JSON: ${текст.slice(0, 180)}`);
+      }
+      if (typeof json.code === "number" && json.code !== 0) {
+        throw new Error(`BingX ${json.code}: ${String(json.msg ?? "ошибка")}`);
+      }
+      if (!ответ.ok) throw new Error(`HTTP ${ответ.status}`);
+      return json.data ?? json;
+    } catch (ошибка) {
+      последняяОшибка = ошибка;
+      if (!сетьИлиТаймаут(ошибка) && база !== БАЗЫ.live.rest[БАЗЫ.live.rest.length - 1]) continue;
+      if (!сетьИлиТаймаут(ошибка) || база === БАЗЫ.live.rest[БАЗЫ.live.rest.length - 1]) throw ошибка;
+    }
+  }
+  throw последняяОшибка instanceof Error ? последняяОшибка : new Error("Нет ответа биржи");
+}
+
+function нормализовать(ряд: number[], значение: number): number {
+  const мин = Math.min(...ряд);
+  const макс = Math.max(...ряд);
+  if (!Number.isFinite(мин) || !Number.isFinite(макс) || макс === мин) return 0.5;
+  return (значение - мин) / (макс - мин);
+}
+
+function пирсон(xs: number[], ys: number[]): number {
+  const n = Math.min(xs.length, ys.length);
+  if (n < 12) return 0;
+  let sx = 0;
+  let sy = 0;
+  let sxx = 0;
+  let syy = 0;
+  let sxy = 0;
+  for (let i = 0; i < n; i += 1) {
+    const x = xs[i];
+    const y = ys[i];
+    sx += x;
+    sy += y;
+    sxx += x * x;
+    syy += y * y;
+    sxy += x * y;
+  }
+  const знам = Math.sqrt((sxx - (sx * sx) / n) * (syy - (sy * sy) / n));
+  if (!(знам > 0)) return 0;
+  const r = (sxy - (sx * sy) / n) / знам;
+  if (!Number.isFinite(r)) return 0;
+  return Number(Math.max(-1, Math.min(1, r)).toFixed(3));
+}
+
+function корреляцияПоСвечам(монета: Свеча[], btc: Свеча[]): number {
+  const бакет = 15 * 60 * 1000;
+  const какМс = (время: number) => (время < 10_000_000_000 ? время * 1000 : время);
+  const ряд = (свечи: Свеча[]) => {
+    const карта = new Map<number, number>();
+    for (const с of свечи) {
+      if (с.закрытие > 0) карта.set(Math.floor(какМс(с.время) / бакет), с.закрытие);
+    }
+    return карта;
+  };
+  const рядМонеты = ряд(монета);
+  const рядBtc = ряд(btc);
+  const времена = [...рядМонеты.keys()].filter((т) => рядBtc.has(т)).sort((а, б) => а - б);
+  const dx: number[] = [];
+  const dy: number[] = [];
+  for (let i = 1; i < времена.length; i += 1) {
+    const pm = рядМонеты.get(времена[i - 1]) ?? 0;
+    const cm = рядМонеты.get(времена[i]) ?? 0;
+    const pb = рядBtc.get(времена[i - 1]) ?? 0;
+    const cb = рядBtc.get(времена[i]) ?? 0;
+    if (pm > 0 && cm > 0 && pb > 0 && cb > 0) {
+      dx.push(Math.log(cm / pm));
+      dy.push(Math.log(cb / pb));
+    }
+  }
+  return пирсон(dx, dy);
+}
+
+function корреляцияСBtc(изменениеМонеты: number, изменениеBtc: number): number {
+  const а = изменениеМонеты;
+  const б = изменениеBtc;
+  if (!Number.isFinite(а) || !Number.isFinite(б)) return 0;
+  if (Math.abs(б) < 0.05) return 0;
+  const знак = Math.sign(а) * Math.sign(б) || 0;
+  const схожесть = Math.min(Math.abs(а), Math.abs(б)) / Math.max(Math.abs(а), Math.abs(б), 0.08);
+  return Number((знак * схожесть).toFixed(3));
+}
+
+let занятоСвечей = 0;
+const очередьСвечейЖдут: Array<() => void> = [];
+const кэшСвечей = new Map<string, { время: number; свечи: Свеча[] }>();
+
+async function сОграничениемСвечей<T>(работа: () => Promise<T>): Promise<T> {
+  if (занятоСвечей >= 3) {
+    await new Promise<void>((resolve) => очередьСвечейЖдут.push(resolve));
+  }
+  занятоСвечей += 1;
+  try {
+    return await работа();
+  } finally {
+    занятоСвечей -= 1;
+    очередьСвечейЖдут.shift()?.();
+  }
+}
+
+export async function получитьСвечи(
+  режим: Режим,
+  символ: string,
+  таймфрейм: string,
+  лимит = 500,
+  до?: number,
+  внеОчереди = false
+): Promise<Свеча[]> {
+  const интервал = нормализоватьТаймфрейм(таймфрейм);
+  const размер = Math.min(Math.max(лимит, 1), 1440);
+  const ключ = `${символ}:${интервал}:${до ?? 0}:${размер}`;
+  const кэш = кэшСвечей.get(ключ);
+  if (кэш && Date.now() - кэш.время < 20_000) return кэш.свечи;
+  const работа = async () => {
+    const параметры: Record<string, unknown> = {
+      symbol: символ,
+      interval: интервал,
+      limit: размер,
+    };
+    if (до) параметры.endTime = до;
+    try {
+      const данные = await запросПубличный("/openApi/swap/v3/quote/klines", параметры);
+      const свечи = разобратьСвечи(данные);
+      кэшСвечей.set(ключ, { время: Date.now(), свечи });
+      return свечи;
+    } catch (ошибка) {
+      console.warn("[свечи] публичный запрос не прошёл, пробую подписанный", ошибка instanceof Error ? ошибка.message : ошибка);
+      const данные = await запросБиржи(режим, "GET", "/openApi/swap/v3/quote/klines", параметры, "live");
+      const свечи = разобратьСвечи(данные);
+      кэшСвечей.set(ключ, { время: Date.now(), свечи });
+      return свечи;
+    }
+  };
+  return внеОчереди ? работа() : сОграничениемСвечей(работа);
+}
+
+export async function получитьБаланс(режим: Режим) {
+  const данные = await запросБиржи(режим, "GET", "/openApi/swap/v3/user/balance");
+  const список = Array.isArray(данные) ? данные : данные ? [данные] : [];
+  const usdt =
+    список.find((строка) => ["USDT", "VST"].includes(String((строка as { asset?: string }).asset ?? "").toUpperCase())) ??
+    список[0] ??
+    {};
+  const строка = usdt as Record<string, unknown>;
+  return {
+    режим,
+    актив: "USDT",
+    баланс: число(строка.balance ?? строка.walletBalance),
+    эквити: число(строка.equity ?? строка.balance),
+    доступно: число(строка.availableMargin ?? строка.availableBalance ?? строка.balance),
+    вДеле: число(строка.usedMargin),
+    нереализовано: число(строка.unrealizedProfit),
+    реализовано: число(строка.realisedProfit ?? строка.realizedProfit),
+  };
+}
+
+export function пингБиржи(режим: Режим): Promise<number> {
+  const хост = new URL(БАЗЫ[режим].rest[0]).hostname;
+  return new Promise((resolve, reject) => {
+    const старт = performance.now();
+    const сокет = net.connect({ host: хост, port: 443, timeout: 4000 }, () => {
+      const мс = Math.max(1, Math.round(performance.now() - старт));
+      сокет.end();
+      resolve(мс);
+    });
+    сокет.on("timeout", () => {
+      сокет.destroy();
+      reject(new Error("таймаут"));
+    });
+    сокет.on("error", reject);
+  });
+}
+
+export type ПлотностьСтакана = { цена: number; объёмUsdt: number; сторона: "bid" | "ask" };
+
+type УровеньСтакана = { цена: number; объём: number; usdt: number; сторона: "bid" | "ask" };
+
+function разобратьУровниСтакана(ряд: unknown, сторона: "bid" | "ask", лимит = 200): УровеньСтакана[] {
+  if (!Array.isArray(ряд)) return [];
+  const уровни: УровеньСтакана[] = [];
+  for (const сырой of ряд.slice(0, лимит)) {
+    const цена = Array.isArray(сырой) ? число(сырой[0]) : число((сырой as { price?: unknown }).price);
+    const объём = Array.isArray(сырой) ? число(сырой[1]) : число((сырой as { qty?: unknown; size?: unknown }).qty ?? (сырой as { size?: unknown }).size);
+    if (!(цена > 0) || !(объём > 0)) continue;
+    уровни.push({ цена, объём, usdt: цена * объём, сторона });
+  }
+  return уровни;
+}
+
+function слитьПлотности(уровни: УровеньСтакана[], mid: number): ПлотностьСтакана[] {
+  if (!уровни.length || !(mid > 0)) return [];
+  const допуск = mid * (mid >= 100 ? 0.0004 : mid >= 1 ? 0.0009 : 0.0025);
+  const отсортированные = [...уровни].sort((а, б) => а.цена - б.цена);
+  const кластеры: { цена: number; usdt: number; ядро: number; сторона: "bid" | "ask" }[] = [];
+  for (const у of отсортированные) {
+    const последний = кластеры[кластеры.length - 1];
+    if (последний && Math.abs(у.цена - последний.цена) <= допуск) {
+      последний.usdt += у.usdt;
+      if (у.usdt > последний.ядро) {
+        последний.цена = у.цена;
+        последний.ядро = у.usdt;
+      }
+    } else {
+      кластеры.push({ цена: у.цена, usdt: у.usdt, ядро: у.usdt, сторона: у.сторона });
+    }
+  }
+  return кластеры.map((к) => ({ цена: к.цена, объёмUsdt: к.usdt, сторона: к.сторона }));
+}
+
+let занятоСтакана = 0;
+const очередьСтакана: Array<() => void> = [];
+
+async function сОграничениемСтакана<T>(работа: () => Promise<T>): Promise<T> {
+  if (занятоСтакана >= 3) {
+    await new Promise<void>((resolve) => очередьСтакана.push(resolve));
+  }
+  занятоСтакана += 1;
+  try {
+    return await работа();
+  } finally {
+    занятоСтакана -= 1;
+    очередьСтакана.shift()?.();
+  }
+}
+
+const кэшПлотностей = new Map<string, { время: number; плотности: ПлотностьСтакана[] }>();
+
+export async function получитьПлотностиСтакана(символ: string, лимит = 12): Promise<ПлотностьСтакана[]> {
+  const ключ = символ.toUpperCase();
+  const сейчас = Date.now();
+  const кэш = кэшПлотностей.get(ключ);
+  if (кэш && сейчас - кэш.время < 1600) return кэш.плотности.slice(0, лимит);
+
+  return сОграничениемСтакана(async () => {
+    const повтор = кэшПлотностей.get(ключ);
+    if (повтор && Date.now() - повтор.время < 1600) return повтор.плотности.slice(0, лимит);
+
+    const данные = (await запросПубличный("/openApi/swap/v2/quote/depth", { symbol: ключ, limit: 500 })) as Record<string, unknown>;
+    const биды = разобратьУровниСтакана(данные.bids ?? данные.Bids, "bid", 200);
+    const аски = разобратьУровниСтакана(данные.asks ?? данные.Asks, "ask", 200);
+    const лучшийБид = биды[0]?.цена ?? 0;
+    const лучшийАск = аски[0]?.цена ?? 0;
+    const mid = лучшийБид > 0 && лучшийАск > 0 ? (лучшийБид + лучшийАск) / 2 : лучшийБид || лучшийАск;
+    const все = [...слитьПлотности(биды, mid), ...слитьПлотности(аски, mid)].sort((а, б) => б.объёмUsdt - а.объёмUsdt);
+    const выбранные: ПлотностьСтакана[] = [];
+    const минРазнос = mid * 0.0015;
+    for (const п of все) {
+      if (выбранные.length >= лимит) break;
+      if (выбранные.some((у) => Math.abs(у.цена - п.цена) < минРазнос)) continue;
+      выбранные.push(п);
+    }
+    кэшПлотностей.set(ключ, { время: Date.now(), плотности: выбранные });
+    return выбранные.slice(0, лимит);
+  });
+}
+
+export async function получитьКлючПотока(режим: Режим): Promise<{ listenKey: string; ws: string }> {
+  const данные = (await запросБиржи(режим, "POST", "/openApi/user/auth/userDataStream")) as Record<string, unknown>;
+  const listenKey = String(данные.listenKey ?? (данные.data as { listenKey?: string } | undefined)?.listenKey ?? "");
+  if (!listenKey) throw new Error("Биржа не выдала listenKey");
+  console.log(`[поток] получен listenKey для режима ${режим}`);
+  return { listenKey, ws: `${адресПотока(режим)}?listenKey=${listenKey}` };
+}
+
+export async function продлитьКлючПотока(режим: Режим, listenKey: string): Promise<void> {
+  await запросБиржи(режим, "PUT", "/openApi/user/auth/userDataStream", { listenKey });
+  console.log(`[поток] listenKey продлён`);
+}
+
+export type ОрдерБиржи = {
+  id: string;
+  символ: string;
+  сторона: "BUY" | "SELL";
+  позиция: string;
+  тип: string;
+  цена: number;
+  стоп: number;
+  колво: number;
+  статус: string;
+};
+
+export type ПозицияБиржи = {
+  символ: string;
+  сторона: string;
+  колво: number;
+  средняя: number;
+  pnl: number;
+  плечо: number;
+  ликвидация: number;
+};
+
+export type СделкаИстории = {
+  id: string;
+  время: number;
+  символ: string;
+  сторона: string;
+  колво: number;
+  вход: number;
+  выход: number;
+  pnl: number;
+  комиссия: number;
+};
+
+export type СпекаКонтракта = {
+  шагЦены: number;
+  шагКолва: number;
+  точностьЦены: number;
+  точностьКолва: number;
+  минКолво: number;
+  минUsdt: number;
+};
+
+function какИд(значение: unknown): string {
+  if (значение == null) return "";
+  return String(значение);
+}
+
+function разобратьОрдер(сырой: Record<string, unknown>): ОрдерБиржи | null {
+  const id = какИд(сырой.orderID ?? сырой.orderId ?? сырой.i);
+  const символ = String(сырой.symbol ?? сырой.s ?? "");
+  if (!id || !символ) return null;
+  return {
+    id,
+    символ,
+    сторона: String(сырой.side ?? сырой.S ?? "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY",
+    позиция: String(сырой.positionSide ?? сырой.ps ?? "BOTH"),
+    тип: String(сырой.type ?? сырой.o ?? "LIMIT"),
+    цена: число(сырой.price ?? сырой.p),
+    стоп: число(сырой.stopPrice ?? сырой.sp),
+    колво: число(сырой.origQty ?? сырой.q ?? сырой.quantity),
+    статус: String(сырой.status ?? сырой.X ?? "NEW"),
+  };
+}
+
+function колвоПозиции(сырой: Record<string, unknown>): number {
+  for (const ключ of ["positionAmt", "pa", "availableAmt", "availableVolume", "positionVolume", "availablePos"]) {
+    const значение = число(сырой[ключ]);
+    if (значение) return значение;
+  }
+  return 0;
+}
+
+function разобратьПозицию(сырой: Record<string, unknown>): ПозицияБиржи | null {
+  const символ = String(сырой.symbol ?? сырой.s ?? "");
+  const колво = колвоПозиции(сырой);
+  if (!символ || !колво) return null;
+  return {
+    символ,
+    сторона: String(сырой.positionSide ?? сырой.ps ?? (колво < 0 ? "SHORT" : "LONG")),
+    колво,
+    средняя: число(сырой.avgPrice ?? сырой.entryPrice ?? сырой.ep ?? сырой.avg),
+    pnl: число(сырой.unrealizedProfit ?? сырой.unRealizedProfit ?? сырой.unrealisedProfit ?? сырой.unrealizedPnl ?? сырой.up),
+    плечо: число(сырой.leverage, 1),
+    ликвидация: число(сырой.liquidationPrice ?? сырой.liqPrice),
+  };
+}
+
+export function округлитьШаг(значение: number, шаг: number, вниз = true): number {
+  if (!(шаг > 0) || !Number.isFinite(значение)) return значение;
+  const n = вниз ? Math.floor(значение / шаг + 1e-12) : Math.round(значение / шаг);
+  const готово = n * шаг;
+  const точность = Math.max(0, Math.round(-Math.log10(шаг)));
+  return Number(готово.toFixed(Math.min(12, точность)));
+}
+
+export async function снимокТорговли(режим: Режим, символ: string) {
+  const [ордераСырые, позицииСырые, плечоСырое, dualСырой, контрактыСырые] = await Promise.all([
+    запросБиржи(режим, "GET", "/openApi/swap/v2/trade/openOrders", { symbol: символ }),
+    запросБиржи(режим, "GET", "/openApi/swap/v2/user/positions", { symbol: символ }),
+    запросБиржи(режим, "GET", "/openApi/swap/v2/trade/leverage", { symbol: символ }).catch(() => ({})),
+    запросБиржи(режим, "GET", "/openApi/swap/v1/positionSide/dual").catch(() => ({})),
+    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/contracts", { symbol: символ }, "live").catch(() => []),
+  ]);
+  const ордера = списокИз(ордераСырые)
+    .map((о) => разобратьОрдер(о))
+    .filter((о): о is ОрдерБиржи => Boolean(о && о.символ === символ));
+  const позиции = списокИз(позицииСырые)
+    .map((п) => разобратьПозицию(п))
+    .filter((п): п is ПозицияБиржи => Boolean(п && п.символ === символ));
+  const плечоОбъект = (Array.isArray(плечоСырое) ? плечоСырое[0] : плечоСырое) as Record<string, unknown>;
+  const dualОбъект = (dualСырой ?? {}) as Record<string, unknown>;
+  const dual = dualОбъект.dualSidePosition === true || dualОбъект.dualSidePosition === "true";
+  const контракт = списокИз(контрактыСырые).find((к) => String(к.symbol) === символ) ?? списокИз(контрактыСырые)[0] ?? {};
+  const спека: СпекаКонтракта = {
+    шагЦены: число(контракт.tickSize, 0) || 10 ** -Math.max(0, число(контракт.pricePrecision, 4)),
+    шагКолва: число(контракт.size, 0) || 10 ** -Math.max(0, число(контракт.quantityPrecision, 4)),
+    точностьЦены: число(контракт.pricePrecision, 4),
+    точностьКолва: число(контракт.quantityPrecision, 4),
+    минКолво: число(контракт.tradeMinQuantity, 0),
+    минUsdt: число(контракт.tradeMinUSDT, 0),
+  };
+  return {
+    ордера,
+    позиции,
+    плечо: число(плечоОбъект.longLeverage ?? плечоОбъект.leverage, 10) || 10,
+    dual,
+    спека,
+  };
+}
+
+function живойОрдер(статус: string): boolean {
+  const с = статус.toUpperCase();
+  return с === "" || с === "NEW" || с === "PENDING" || с === "PARTIALLY_FILLED" || с === "LIVE";
+}
+
+async function позицииПоСимволам(режим: Режим, символы: string[]): Promise<{ ок: boolean; позиции: ПозицияБиржи[] }> {
+  const уникальные = [...new Set(символы.filter(Boolean))];
+  if (!уникальные.length) return { ок: false, позиции: [] };
+  const ответы = await Promise.all(
+    уникальные.map((символ) =>
+      запросБиржи(режим, "GET", "/openApi/swap/v2/user/positions", { symbol: символ })
+        .then((данные) => ({ ок: true as const, данные }))
+        .catch((ошибка) => {
+          console.warn(`[счёт] позиция ${символ}:`, ошибка instanceof Error ? ошибка.message : ошибка);
+          return { ок: false as const, данные: [] };
+        })
+    )
+  );
+  const позиции: ПозицияБиржи[] = [];
+  let ок = false;
+  for (const ответ of ответы) {
+    if (!ответ.ок) continue;
+    ок = true;
+    for (const п of списокИз(ответ.данные).map(разобратьПозицию)) {
+      if (п) позиции.push(п);
+    }
+  }
+  return { ок, позиции };
+}
+
+export async function снимокСчёта(режим: Режим, запасныеСимволы: string[] = []) {
+  const [ордераРез, позицииРез] = await Promise.allSettled([
+    запросБиржи(режим, "GET", "/openApi/swap/v2/trade/openOrders"),
+    запросБиржи(режим, "GET", "/openApi/swap/v2/user/positions"),
+  ]);
+  const ордераСырые = ордераРез.status === "fulfilled" ? ордераРез.value : [];
+  if (ордераРез.status === "rejected") {
+    console.warn(`[счёт] ордера:`, ордераРез.reason instanceof Error ? ордераРез.reason.message : ордераРез.reason);
+  }
+  let позиции: ПозицияБиржи[] = [];
+  let позицииОк = false;
+  if (позицииРез.status === "fulfilled") {
+    позицииОк = true;
+    позиции = списокИз(позицииРез.value)
+      .map((п) => разобратьПозицию(п))
+      .filter((п): п is ПозицияБиржи => Boolean(п));
+  } else {
+    console.warn(`[счёт] позиции все:`, позицииРез.reason instanceof Error ? позицииРез.reason.message : позицииРез.reason);
+  }
+  if (!позицииОк || (!позиции.length && запасныеСимволы.length)) {
+    const запас = await позицииПоСимволам(режим, запасныеСимволы);
+    if (!позицииОк) {
+      if (!запас.ок) throw new Error("Нет снимка позиций с биржи");
+      позиции = запас.позиции;
+      позицииОк = true;
+    } else if (запас.ок) {
+      позиции = запас.позиции;
+    }
+  }
+  const ордера = списокИз(ордераСырые)
+    .map((о) => разобратьОрдер(о))
+    .filter((о): о is ОрдерБиржи => Boolean(о && живойОрдер(о.статус)));
+  console.log(`[счёт] режим=${режим} позиций=${позиции.length} ордеров=${ордера.length} ${позиции.map((п) => п.символ).join(",")}`);
+  return { ордера, позиции };
+}
+
+export async function выставитьОрдер(режим: Режим, параметры: Record<string, unknown>) {
+  const данные = await запросБиржи(режим, "POST", "/openApi/swap/v2/trade/order", параметры);
+  const объект = (данные ?? {}) as Record<string, unknown>;
+  const ордер = (объект.order && typeof объект.order === "object" ? объект.order : объект) as Record<string, unknown>;
+  return разобратьОрдер(ордер) ?? { id: какИд(ордер.orderId ?? ордер.orderID ?? объект.orderId), сырой: объект };
+}
+
+export async function отменитьОрдер(режим: Режим, символ: string, orderId: string) {
+  return запросБиржи(режим, "DELETE", "/openApi/swap/v2/trade/order", { symbol: символ, orderId });
+}
+
+export async function отменитьВсеОрдера(режим: Режим, символ: string) {
+  return запросБиржи(режим, "DELETE", "/openApi/swap/v2/trade/allOpenOrders", { symbol: символ });
+}
+
+export async function заменитьОрдер(режим: Режим, параметры: Record<string, unknown>) {
+  return запросБиржи(режим, "POST", "/openApi/swap/v1/trade/cancelReplace", {
+    cancelReplaceMode: "STOP_ON_FAILURE",
+    ...параметры,
+  });
+}
+
+function рольТипа(тип: string): "tp" | "sl" | "лимит" | "другое" {
+  const т = тип.toUpperCase();
+  if (т.includes("TAKE_PROFIT") || т === "TP") return "tp";
+  if (т.includes("STOP") || т === "SL") return "sl";
+  if (т === "LIMIT") return "лимит";
+  return "другое";
+}
+
+function условныйТип(тип: string): boolean {
+  const роль = рольТипа(тип);
+  return роль === "tp" || роль === "sl";
+}
+
+async function отменитьТихо(режим: Режим, символ: string, orderId: string): Promise<boolean> {
+  if (!orderId) return false;
+  try {
+    await отменитьОрдер(режим, символ, orderId);
+    return true;
+  } catch (ошибка) {
+    const текст = ошибка instanceof Error ? ошибка.message : "";
+    if (/110404|110405|not exist|does not exist|already/i.test(текст)) return false;
+    throw ошибка;
+  }
+}
+
+export async function переставитьОрдер(режим: Режим, параметры: Record<string, unknown>) {
+  const символ = String(параметры.symbol ?? "");
+  const id = String(параметры.cancelOrderId ?? параметры.orderId ?? "");
+  const тип = String(параметры.type ?? "LIMIT");
+  const лимит = тип === "LIMIT";
+  if (лимит) {
+    try {
+      return await заменитьОрдер(режим, параметры);
+    } catch (ошибка) {
+      const текст = ошибка instanceof Error ? ошибка.message : "";
+      if (/109201|once within 1 second|same order/i.test(текст)) {
+        await new Promise((r) => setTimeout(r, 1200));
+        return заменитьОрдер(режим, параметры);
+      }
+      if (!/110405|109400|not exist|NoRetry|symbol not exist/i.test(текст)) throw ошибка;
+    }
+  }
+  const снят = await отменитьТихо(режим, символ, id);
+  if (!снят && условныйТип(тип)) {
+    const роль = рольТипа(тип);
+    const живые = await снимокТорговли(режим, символ).catch(() => null);
+    for (const о of живые?.ордера ?? []) {
+      if (рольТипа(о.тип) === роль) await отменитьТихо(режим, символ, о.id);
+    }
+  }
+  const новый: Record<string, unknown> = {
+    symbol: символ,
+    side: параметры.side,
+    positionSide: параметры.positionSide,
+    type: тип,
+    quantity: параметры.quantity,
+    workingType: параметры.workingType ?? (лимит ? undefined : "CONTRACT_PRICE"),
+  };
+  if (лимит) {
+    новый.price = параметры.price;
+    новый.timeInForce = параметры.timeInForce ?? "GTC";
+  } else {
+    новый.stopPrice = параметры.stopPrice ?? параметры.price;
+  }
+  try {
+    return await выставитьОрдер(режим, новый);
+  } catch (ошибка) {
+    const текст = ошибка instanceof Error ? ошибка.message : "";
+    if (!/109201|once within 1 second|same order/i.test(текст)) throw ошибка;
+    await new Promise((r) => setTimeout(r, 1200));
+    return выставитьОрдер(режим, новый);
+  }
+}
+
+export async function поставитьПлечо(режим: Режим, символ: string, плечо: number, сторона: string) {
+  return запросБиржи(режим, "POST", "/openApi/swap/v2/trade/leverage", {
+    symbol: символ,
+    side: сторона,
+    leverage: плечо,
+  });
+}
+
+function списокИз(данные: unknown): Record<string, unknown>[] {
+  if (Array.isArray(данные)) return данные as Record<string, unknown>[];
+  if (данные && typeof данные === "object") {
+    const объект = данные as Record<string, unknown>;
+    if (Array.isArray(объект.list)) return объект.list as Record<string, unknown>[];
+    if (Array.isArray(объект.orders)) return объект.orders as Record<string, unknown>[];
+    if (Array.isArray(объект.positions)) return объект.positions as Record<string, unknown>[];
+    if (Array.isArray(объект.fill_orders)) return объект.fill_orders as Record<string, unknown>[];
+    if (Array.isArray(объект.fills)) return объект.fills as Record<string, unknown>[];
+    if (Array.isArray(объект.tickers)) return объект.tickers as Record<string, unknown>[];
+    if (Array.isArray(объект.data)) return объект.data as Record<string, unknown>[];
+    return [объект];
+  }
+  return [];
+}
+
+function времяБиржи(значение: unknown): number {
+  const n = Number(значение);
+  if (Number.isFinite(n) && n > 1e11) return n;
+  if (Number.isFinite(n) && n > 1e9) return n * 1000;
+  const дата = Date.parse(String(значение ?? ""));
+  return Number.isFinite(дата) ? дата : 0;
+}
+
+function разобратьИсториюПозиции(сырой: Record<string, unknown>): СделкаИстории | null {
+  const символ = String(сырой.symbol ?? сырой.s ?? "");
+  if (!символ) return null;
+  const колво = число(сырой.closePositionAmt ?? сырой.positionAmt ?? сырой.qty ?? сырой.volume ?? сырой.availableAmt);
+  const pnl = число(сырой.realisedProfit ?? сырой.realizedProfit ?? сырой.realisedPnl ?? сырой.pnl);
+  const время = времяБиржи(сырой.closeTime ?? сырой.updateTime ?? сырой.time ?? сырой.openTime);
+  const id = какИд(сырой.positionId ?? сырой.tradeId ?? сырой.orderId ?? `${символ}-${время}`);
+  if (!время && !колво && !pnl) return null;
+  return {
+    id,
+    время,
+    символ,
+    сторона: String(сырой.positionSide ?? сырой.ps ?? сырой.side ?? ""),
+    колво: Math.abs(колво),
+    вход: число(сырой.avgPrice ?? сырой.entryPrice ?? сырой.openAvgPrice ?? сырой.ep),
+    выход: число(сырой.avgClosePrice ?? сырой.closeAvgPrice ?? сырой.closePrice ?? сырой.price),
+    pnl,
+    комиссия: число(сырой.positionCommission ?? сырой.commission ?? сырой.fee),
+  };
+}
+
+function разобратьИсполнение(сырой: Record<string, unknown>): СделкаИстории | null {
+  const символ = String(сырой.symbol ?? сырой.s ?? "");
+  if (!символ) return null;
+  const колво = число(сырой.qty ?? сырой.volume ?? сырой.filledQty ?? сырой.origQty);
+  const pnl = число(сырой.realizedPnl ?? сырой.realisedPnl ?? сырой.pnl ?? сырой.income);
+  const время = времяБиржи(сырой.time ?? сырой.filledTm ?? сырой.T ?? сырой.tradeTime);
+  const id = какИд(сырой.tradeId ?? сырой.fillId ?? сырой.tranId ?? сырой.orderId ?? `${символ}-${время}-${колво}`);
+  if (!время && !колво && !pnl) return null;
+  const цена = число(сырой.price ?? сырой.avgPrice ?? сырой.p);
+  return {
+    id,
+    время,
+    символ,
+    сторона: String(сырой.positionSide ?? сырой.ps ?? сырой.side ?? сырой.S ?? ""),
+    колво: Math.abs(колво),
+    вход: 0,
+    выход: цена,
+    pnl,
+    комиссия: число(сырой.commission ?? сырой.fee),
+  };
+}
+
+function слитьСделки(список: СделкаИстории[]): СделкаИстории[] {
+  const карта = new Map<string, СделкаИстории>();
+  for (const с of список) {
+    const ключ = с.id || `${с.символ}:${с.время}:${с.колво}`;
+    const был = карта.get(ключ);
+    if (!был) {
+      карта.set(ключ, с);
+      continue;
+    }
+    карта.set(ключ, {
+      ...был,
+      колво: был.колво || с.колво,
+      вход: был.вход || с.вход,
+      выход: был.выход || с.выход,
+      pnl: был.pnl || с.pnl,
+      комиссия: был.комиссия || с.комиссия,
+      сторона: был.сторона || с.сторона,
+    });
+  }
+  return [...карта.values()];
+}
+
+function короткий(сторона: string): boolean {
+  return /SHORT|SELL/i.test(сторона) && !/LONG|BUY/i.test(сторона);
+}
+
+function собратьКруги(исполнения: СделкаИстории[], доходы: СделкаИстории[]): СделкаИстории[] {
+  const поВремени = исполнения
+    .filter((с) => с.колво && (с.выход || с.вход))
+    .sort((а, б) => а.время - б.время);
+  const открытые = new Map<string, СделкаИстории>();
+  const закрытые: СделкаИстории[] = [];
+  for (const с of поВремени) {
+    const ключ = с.символ;
+    const был = открытые.get(ключ);
+    const цена = с.выход || с.вход;
+    if (!был) {
+      открытые.set(ключ, { ...с, вход: цена, выход: 0 });
+      continue;
+    }
+    const тотЖеЗалп = Math.abs(с.время - был.время) < 2500;
+    if (тотЖеЗалп) {
+      const сумма = был.колво + с.колво;
+      открытые.set(ключ, {
+        ...был,
+        колво: сумма,
+        вход: ((был.вход || был.выход) * был.колво + цена * с.колво) / (сумма || 1),
+        комиссия: был.комиссия + с.комиссия,
+        pnl: был.pnl || с.pnl,
+      });
+      continue;
+    }
+    const вход = был.вход || был.выход;
+    const выход = цена;
+    const pnlСчёт = короткий(был.сторона || с.сторона) ? (вход - выход) * был.колво : (выход - вход) * был.колво;
+    const доход = доходы.find((д) => д.символ === с.символ && Math.abs(д.время - с.время) < 8000);
+    закрытые.push({
+      id: с.id || был.id,
+      время: с.время,
+      символ: с.символ,
+      сторона: был.сторона || с.сторона,
+      колво: был.колво,
+      вход,
+      выход,
+      pnl: доход?.pnl || с.pnl || был.pnl || pnlСчёт,
+      комиссия: был.комиссия + с.комиссия,
+    });
+    открытые.delete(ключ);
+  }
+  return закрытые.sort((а, б) => б.время - а.время);
+}
+
+export async function историяСделок(режим: Режим, запасныеСимволы: string[] = []): Promise<СделкаИстории[]> {
+  const конец = Date.now();
+  const начало = конец - 7 * 24 * 60 * 60 * 1000;
+  const найденные: СделкаИстории[] = [];
+  const [исполнения, доход, позицииВсе] = await Promise.allSettled([
+    запросБиржи(режим, "GET", "/openApi/swap/v2/trade/allFillOrders", {
+      tradingUnit: "COIN",
+      startTs: начало,
+      endTs: конец,
+    }),
+    запросБиржи(режим, "GET", "/openApi/swap/v2/user/income", {
+      incomeType: "REALIZED_PNL",
+      startTime: начало,
+      endTime: конец,
+      limit: 100,
+    }),
+    запросБиржи(режим, "GET", "/openApi/swap/v1/trade/positionHistory", {
+      startTs: начало,
+      endTs: конец,
+      pageIndex: 1,
+      pageSize: 50,
+    }),
+  ]);
+  if (исполнения.status === "fulfilled") {
+    for (const с of списокИз(исполнения.value).map(разобратьИсполнение)) if (с) найденные.push(с);
+  } else {
+    console.warn("[история] исполнения:", исполнения.reason instanceof Error ? исполнения.reason.message : исполнения.reason);
+  }
+  if (доход.status === "fulfilled") {
+    for (const с of списокИз(доход.value).map(разобратьИсполнение)) if (с) найденные.push(с);
+  } else {
+    console.warn("[история] pnl:", доход.reason instanceof Error ? доход.reason.message : доход.reason);
+  }
+  if (позицииВсе.status === "fulfilled") {
+    for (const с of списокИз(позицииВсе.value).map(разобратьИсториюПозиции)) if (с) найденные.push(с);
+  } else {
+    const символы = [...new Set([...запасныеСимволы, ...найденные.map((с) => с.символ)].filter(Boolean))].slice(0, 8);
+    const запас = await Promise.all(
+      символы.map((символ) =>
+        запросБиржи(режим, "GET", "/openApi/swap/v1/trade/positionHistory", {
+          symbol: символ,
+          startTs: начало,
+          endTs: конец,
+          pageIndex: 1,
+          pageSize: 30,
+        }).catch((ошибка) => {
+          console.warn(`[история] позиции ${символ}:`, ошибка instanceof Error ? ошибка.message : ошибка);
+          return [];
+        })
+      )
+    );
+    for (const сырые of запас) {
+      for (const с of списокИз(сырые).map(разобратьИсториюПозиции)) if (с) найденные.push(с);
+    }
+  }
+  const смешанные = слитьСделки(найденные);
+  const исполненияТолько = смешанные.filter((с) => с.колво && (с.выход || с.вход));
+  const доходы = смешанные.filter((с) => с.pnl && !с.колво);
+  const круги = собратьКруги(исполненияТолько, доходы);
+  const позиции = смешанные.filter((с) => с.вход && с.выход && с.колво);
+  const сделки = (круги.length ? круги : позиции.length ? позиции : смешанные)
+    .sort((а, б) => б.время - а.время)
+    .slice(0, 50);
+  console.log(`[история] режим=${режим} сделок=${сделки.length}`);
+  return сделки;
+}
+
+export async function отобратьРынок(режим: Режим): Promise<{
+  режим: Режим;
+  обновлено: number;
+  wsРынок: string;
+  btc: { цена: number; изменение24ч: number };
+  монеты: МонетаСкринера[];
+}> {
+  console.log(`[рынок] отбор топ-10, режим=${режим}`);
+  const [тикерыСырые, премииСырые, контрактыСырые] = await Promise.all([
+    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/ticker", {}, "live"),
+    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/premiumIndex", {}, "live"),
+    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/contracts", {}, "live"),
+  ]);
+
+  const активные = new Set(
+    списокИз(контрактыСырые)
+      .filter((к) => {
+        const символ = String(к.symbol ?? "");
+        const валюта = String(к.currency ?? к.assetType ?? "USDT").toUpperCase();
+        const статус = число(к.status, 1) === 1;
+        const открыт = String(к.apiStateOpen ?? "true") !== "false";
+        const неСнят = число(к.offTime) === 0;
+        return статус && открыт && неСнят && валюта === "USDT" && этоUsdtБессрочный(символ);
+      })
+      .map((к) => String(к.symbol))
+  );
+  console.log(`[рынок] активных контрактов: ${активные.size}`);
+
+  const тикеры = списокИз(тикерыСырые) as Тикер[];
+  console.log(`[рынок] тикеров получено: ${тикеры.length}`);
+  const фандингПоСимволу = new Map<string, number>();
+  for (const строка of списокИз(премииСырые)) {
+    const символ = String(строка.symbol ?? "");
+    if (символ) фандингПоСимволу.set(символ, число(строка.lastFundingRate ?? строка.fundingRate));
+  }
+
+  const btcТикер = тикеры.find((т) => т.symbol === "BTC-USDT");
+  const btc = {
+    цена: число(btcТикер?.lastPrice),
+    изменение24ч: число(btcТикер?.priceChangePercent),
+  };
+
+  const всеМонеты = тикеры
+    .filter((т) => активные.has(String(т.symbol ?? "")) && этоUsdtБессрочный(String(т.symbol ?? "")))
+    .map((т) => {
+      const цена = число(т.lastPrice);
+      const открытие = число(т.openPrice, цена);
+      const максимум = число(т.highPrice);
+      const минимум = число(т.lowPrice);
+      const бид = число(т.bidPrice);
+      const аск = число(т.askPrice);
+      const изменение24ч = число(т.priceChangePercent);
+      const оборотUsdt = число(т.quoteVolume);
+      return {
+        символ: т.symbol as string,
+        цена,
+        изменение24ч,
+        изменениеАбс: число(т.priceChange),
+        оборотUsdt,
+        объёмБазы: число(т.volume),
+        максимум24ч: максимум,
+        минимум24ч: минимум,
+        спредПкт: цена && бид && аск ? ((аск - бид) / цена) * 100 : 0,
+        бид,
+        аск,
+        волатильность: открытие ? ((максимум - минимум) / открытие) * 100 : 0,
+        сделки24ч: число(т.count),
+        корреляцияBtc: корреляцияСBtc(изменение24ч, btc.изменение24ч),
+        фандинг: фандингПоСимволу.get(т.symbol as string) ?? 0,
+        открытыйИнтерес: 0,
+        балл: 0,
+      } satisfies МонетаСкринера;
+    });
+
+  const поФильтрам = (объёмМин: number, волатильностьМин: number) =>
+    всеМонеты.filter(
+      (м) =>
+        м.цена > 0 &&
+        м.оборотUsdt >= объёмМин &&
+        м.волатильность >= волатильностьМин &&
+        Math.abs(м.изменение24ч) <= 80 &&
+        (м.спредПкт === 0 || м.спредПкт < 0.2) &&
+        м.символ !== "BTC-USDT"
+    );
+
+  let кандидаты = поФильтрам(8_000_000, 4);
+  if (кандидаты.length < 9) кандидаты = поФильтрам(4_000_000, 2.5);
+  if (кандидаты.length < 9) кандидаты = поФильтрам(2_000_000, 1.5);
+
+  const волРяд = кандидаты.map((м) => Math.log1p(м.волатильность));
+  const обРяд = кандидаты.map((м) => Math.log1p(м.оборотUsdt));
+  const измРяд = кандидаты.map((м) => Math.abs(м.изменение24ч));
+  const сдРяд = кандидаты.map((м) => Math.log1p(м.сделки24ч));
+  const естьСделки = кандидаты.some((м) => м.сделки24ч > 0);
+
+  const предварительныйБалл = (монета: МонетаСкринера) => {
+    const интересВолы = нормализовать(волРяд, Math.log1p(монета.волатильность));
+    const интересОбъёма = нормализовать(обРяд, Math.log1p(монета.оборотUsdt));
+    const интересДвижения = нормализовать(измРяд, Math.abs(монета.изменение24ч));
+    const интересСделок = естьСделки ? нормализовать(сдРяд, Math.log1p(монета.сделки24ч)) : интересОбъёма;
+    return интересВолы * 0.3 + интересОбъёма * 0.22 + интересСделок * 0.13 + интересДвижения * 0.1;
+  };
+
+  for (const монета of кандидаты) монета.балл = Number(предварительныйБалл(монета).toFixed(4));
+  кандидаты.sort((а, б) => б.балл - а.балл);
+  кандидаты = кандидаты.slice(0, Math.max(9, Math.min(36, кандидаты.length)));
+
+  try {
+    const btcСвечи = await получитьСвечи(режим, "BTC-USDT", "15m", 64);
+    await Promise.all(
+      кандидаты.map(async (монета) => {
+        try {
+          const свечи = await получитьСвечи(режим, монета.символ, "15m", 64);
+          монета.корреляцияBtc = корреляцияПоСвечам(свечи, btcСвечи);
+        } catch (ошибка) {
+          монета.корреляцияBtc = 0.5;
+          console.warn(`[рынок] корр ${монета.символ}:`, ошибка instanceof Error ? ошибка.message : ошибка);
+        }
+      })
+    );
+  } catch (ошибка) {
+    console.warn("[рынок] корреляция по свечам недоступна:", ошибка instanceof Error ? ошибка.message : ошибка);
+  }
+
+  for (const монета of кандидаты) {
+    const независимость = 1 - Math.abs(монета.корреляцияBtc);
+    монета.балл = Number((предварительныйБалл(монета) + независимость * 0.25).toFixed(4));
+  }
+
+  кандидаты.sort((а, б) => б.балл - а.балл);
+  const топ = кандидаты.slice(0, 9);
+  console.log(
+    `[рынок] готово топ-9: ${топ.map((м) => `${м.символ} вол=${м.волатильность.toFixed(1)} корр=${м.корреляцияBtc}`).join(" | ")}`
+  );
+  return {
+    режим,
+    обновлено: Date.now(),
+    wsРынок: БАЗЫ.live.ws,
+    btc,
+    монеты: топ,
+  };
+}
+
+const АКЦИИ_И_НЕКРИПТО = new Set([
+  "AAPL", "TSLA", "NVDA", "AMZN", "META", "GOOG", "GOOGL", "MSFT", "NFLX", "AMD", "INTC", "BABA", "NIO",
+  "COIN", "HOOD", "PLTR", "SOFI", "RIVN", "LCID", "GME", "AMC", "UBER", "ABNB", "SHOP", "SQ", "PYPL",
+  "GOLD", "SILVER", "XAU", "XAG", "OIL", "BRENT", "WTI", "NATGAS", "COPPER", "NICKEL",
+  "SPX", "SPY", "QQQ", "NAS100", "NDX", "US30", "DJ30", "DJI", "UK100", "GER40", "JPN225", "DE40",
+]);
+
+function этоUsdtБессрочный(символ: string): boolean {
+  if (!/^[A-Z0-9]{2,15}-USDT$/.test(символ)) return false;
+  const база = символ.replace(/-USDT$/, "");
+  if (АКЦИИ_И_НЕКРИПТО.has(база)) return false;
+  if (/USD$|GOLD|SILVER|INDEX|STOCK|EQUITY|SHARE/.test(база)) return false;
+  if (/\dUSD/.test(база)) return false;
+  return true;
+}
+
+export const ИНТЕРВАЛ_ТОПА_МС = 6 * 60 * 60 * 1000;
+export const ВЕРСИЯ_ОТБОРА = 4;
+export const СМЕЩЕНИЕ_ЕКБ_МС = 5 * 60 * 60 * 1000;
+const ПУТЬ_ТОПА = path.join(process.cwd(), "данные", "топ.json");
+
+export function форматЕкб(мс = Date.now()): string {
+  const дата = new Date(мс + СМЕЩЕНИЕ_ЕКБ_МС);
+  const п = (n: number) => String(n).padStart(2, "0");
+  return `${дата.getUTCFullYear()}-${п(дата.getUTCMonth() + 1)}-${п(дата.getUTCDate())} ${п(дата.getUTCHours())}:${п(дата.getUTCMinutes())}:${п(дата.getUTCSeconds())}`;
+}
+
+export type СохранённыйТоп = {
+  пояс: string;
+  интервалЧасов: number;
+  версияОтбора: number;
+  обновлено: number;
+  обновленоЕкб: string;
+  следующееОбновление: number;
+  следующееОбновлениеЕкб: string;
+  режим: Режим;
+  wsРынок: string;
+  btc: { цена: number; изменение24ч: number };
+  монеты: МонетаСкринера[];
+};
+
+export function прочитатьСохранённыйТоп(): СохранённыйТоп | null {
+  try {
+    if (!fs.existsSync(ПУТЬ_ТОПА)) return null;
+    const текст = fs.readFileSync(ПУТЬ_ТОПА, "utf8");
+    const данные = JSON.parse(текст) as СохранённыйТоп;
+    if (!Array.isArray(данные.монеты) || данные.монеты.length === 0) return null;
+    return данные;
+  } catch (ошибка) {
+    console.warn("[топ-файл] не прочитан:", ошибка instanceof Error ? ошибка.message : ошибка);
+    return null;
+  }
+}
+
+export function топНужноОбновить(сохранённый: СохранённыйТоп | null): boolean {
+  if (!сохранённый?.обновлено) return true;
+  if (сохранённый.версияОтбора !== ВЕРСИЯ_ОТБОРА) return true;
+  const дедлайн = сохранённый.следующееОбновление || сохранённый.обновлено + ИНТЕРВАЛ_ТОПА_МС;
+  return Date.now() >= дедлайн;
+}
+
+export function сохранитьТоп(снимок: {
+  режим: Режим;
+  обновлено: number;
+  wsРынок: string;
+  btc: { цена: number; изменение24ч: number };
+  монеты: МонетаСкринера[];
+}): СохранённыйТоп {
+  const следующее = снимок.обновлено + ИНТЕРВАЛ_ТОПА_МС;
+  const пакет: СохранённыйТоп = {
+    пояс: "UTC+5 Екатеринбург",
+    интервалЧасов: 6,
+    версияОтбора: ВЕРСИЯ_ОТБОРА,
+    обновлено: снимок.обновлено,
+    обновленоЕкб: форматЕкб(снимок.обновлено),
+    следующееОбновление: следующее,
+    следующееОбновлениеЕкб: форматЕкб(следующее),
+    режим: снимок.режим,
+    wsРынок: снимок.wsРынок,
+    btc: снимок.btc,
+    монеты: снимок.монеты.slice(0, 9),
+  };
+  fs.mkdirSync(path.dirname(ПУТЬ_ТОПА), { recursive: true });
+  fs.writeFileSync(ПУТЬ_ТОПА, JSON.stringify(пакет, null, 2), "utf8");
+  console.log(`[топ-файл] сохранён ${пакет.монеты.length} монет, следующее обновление ${пакет.следующееОбновлениеЕкб} ЕКБ`);
+  return пакет;
+}

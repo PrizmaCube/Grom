@@ -1,0 +1,27 @@
+{
+  "name": "skalper-bingx",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --turbopack",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "cryptocurrency-icons": "^0.18.1",
+    "lightweight-charts": "^5.0.9",
+    "next": "latest",
+    "pako": "^2.1.0",
+    "react": "latest",
+    "react-dom": "latest"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "latest",
+    "@types/node": "latest",
+    "@types/pako": "^2.0.4",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "tailwindcss": "latest",
+    "typescript": "latest"
+  }
+}
