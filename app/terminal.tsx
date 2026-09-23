@@ -1155,62 +1155,72 @@ export function Терминал({
   return (
     <div className="терминал" role="dialog" aria-label="торговый график">
       <header className="терминал-шапка">
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="text-sm font-semibold">{имя}</div>
-          <div className={`числа text-sm font-semibold ${рост ? "text-emerald-400" : "text-rose-400"}`}>{форматЦены(монета.цена)}</div>
-          <div className={`числа text-xs ${цветИзм(монета.изменение24ч)}`}>{монета.изменение24ч.toFixed(2)}%</div>
+        <div className="терминал-верх">
+          <div className="терминал-имя">
+            <div className="терминал-тикер">{имя}</div>
+            <div className={`терминал-цена числа ${рост ? "text-emerald-400" : "text-rose-400"}`}>{форматЦены(монета.цена)}</div>
+            <div className={`терминал-изм числа ${цветИзм(монета.изменение24ч)}`}>{монета.изменение24ч.toFixed(2)}%</div>
+          </div>
+          <span className="шапка-черта" aria-hidden="true" />
+          <div className="терминал-статы числа">
+            <span><em>Об</em> {форматЧисла(монета.оборотUsdt)}</span>
+            <span><em>Вол</em> {монета.волатильность.toFixed(2)}%</span>
+            <span><em>Корр</em> <b className={Math.abs(монета.корреляцияBtc) < 0.45 ? "text-emerald-400" : ""}>{монета.корреляцияBtc.toFixed(2)}</b></span>
+          </div>
           {позиция ? (
-            <div className="hidden items-center gap-1 sm:flex">
-              <div className={`числа text-xs ${livePnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+            <div className="терминал-позиция">
+              <span className={livePnl >= 0 ? "text-emerald-400" : "text-rose-400"}>
                 {лонг ? "Long" : "Short"} {Math.abs(позиция.колво)} · {форматPnl(livePnl)} USDT ({форматPnl(livePct)}%)
-              </div>
+              </span>
               <button className="терминал-х" aria-label="закрыть позицию" title="Закрыть позицию" onClick={() => void закрытьПозицию(позиция)}>
                 ✕
               </button>
             </div>
-          ) : (
-            <div className="hidden text-xs text-slate-500 sm:block">ЛКМ лимит · Ctrl+ЛКМ TP · Shift+ЛКМ SL</div>
-          )}
-        </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          {ТАЙМФРЕЙМЫ.map((тф) => (
-            <button key={тф} className="тф" data-on={таймфрейм === тф} onClick={() => onТаймфрейм(тф)}>
-              {тф}
+          ) : null}
+          <div className="терминал-действия">
+            <div className="терминал-тф">
+              {ТАЙМФРЕЙМЫ.map((тф) => (
+                <button key={тф} className="тф" data-on={таймфрейм === тф} onClick={() => onТаймфрейм(тф)}>
+                  {тф}
+                </button>
+              ))}
+            </div>
+            <label className="терминал-поле">
+              USDT
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={объем}
+                onChange={(e) => setОбъем(Math.max(1, Number(e.target.value) || 0))}
+              />
+            </label>
+            <label className="терминал-поле">
+              x
+              <input
+                type="number"
+                min={1}
+                max={125}
+                step={1}
+                value={плечо}
+                onChange={(e) => setПлечо(Math.max(1, Math.min(125, Number(e.target.value) || 1)))}
+                onBlur={() => void сменитьПлечо(плечо)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void сменитьПлечо(плечо);
+                }}
+              />
+            </label>
+            <button className="терминал-кнопка" disabled={занято || ордера.length === 0} onClick={() => void отменитьВсе()}>
+              Отмена
             </button>
-          ))}
-          <label className="терминал-поле">
-            USDT
-            <input
-              type="number"
-              min={1}
-              step={1}
-              value={объем}
-              onChange={(e) => setОбъем(Math.max(1, Number(e.target.value) || 0))}
-            />
-          </label>
-          <label className="терминал-поле">
-            x
-            <input
-              type="number"
-              min={1}
-              max={125}
-              step={1}
-              value={плечо}
-              onChange={(e) => setПлечо(Math.max(1, Math.min(125, Number(e.target.value) || 1)))}
-              onBlur={() => void сменитьПлечо(плечо)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void сменитьПлечо(плечо);
-              }}
-            />
-          </label>
-          <button className="терминал-кнопка" disabled={занято || ордера.length === 0} onClick={() => void отменитьВсе()}>
-            Отмена
-          </button>
-          <button className="терминал-кнопка" aria-label="закрыть" onClick={onЗакрыть}>
-            ✕
-          </button>
+            <button className="терминал-кнопка терминал-закрыть" aria-label="закрыть" onClick={onЗакрыть}>
+              ✕
+            </button>
+          </div>
         </div>
-        {картина?.показывать ? <div className={`картина картина-ряд числа картина-${картина.тон}${картина.вниз ? " картина-вниз" : ""}`}>{картина.текст}</div> : null}
+        {картина?.показывать ? (
+          <div className={`терминал-статус картина числа картина-${картина.тон}${картина.вниз ? " картина-вниз" : ""}`}>{картина.текст}</div>
+        ) : null}
       </header>
       {ошибка ? <div className="терминал-ошибка">{ошибка}</div> : null}
       <div className="терминал-тело">

@@ -1003,12 +1003,16 @@ function Карточка({
       <header className="шапка">
         <div className="шапка-ряд">
           <Иконка база={имя} url={монета.иконка} />
-          <div className="min-w-0 truncate text-[13px] font-semibold">{имя}</div>
-          <div className={`числа ml-1 text-[13px] font-semibold ${рост ? "text-emerald-400" : "text-rose-400"}`}>
-            {форматЦены(монета.цена)}
+          <div className="шапка-имя">{имя}</div>
+          <div className={`шапка-цена числа ${рост ? "text-emerald-400" : "text-rose-400"}`}>{форматЦены(монета.цена)}</div>
+          <span className="шапка-черта" aria-hidden="true" />
+          <div className="шапка-статы числа">
+            <span><em>Об</em> {форматЧисла(монета.оборотUsdt)}</span>
+            <span><em>Изм</em> <b className={цветИзм(монета.изменение24ч)}>{монета.изменение24ч.toFixed(2)}%</b></span>
+            <span><em>Вол</em> {монета.волатильность.toFixed(2)}%</span>
+            <span><em>Корр</em> <b className={Math.abs(монета.корреляцияBtc) < 0.45 ? "text-emerald-400" : ""}>{монета.корреляцияBtc.toFixed(2)}</b></span>
           </div>
-          <div className={`числа text-[11px] ${цветИзм(монета.изменение24ч)}`}>{монета.изменение24ч.toFixed(2)}%</div>
-          <div className="ml-auto flex items-center">
+          <div className="шапка-тф">
             {ТАЙМФРЕЙМЫ.map((тф) => (
               <button key={тф} className="тф" data-on={таймфрейм === тф} onClick={() => onТаймфрейм(тф)}>
                 {тф}
@@ -1032,17 +1036,6 @@ function Карточка({
             {ордера.some((о) => рольОрдераКлиент(о.тип) === "sl") ? <span>SL</span> : null}
           </div>
         ) : null}
-        <div className="метрики числа">
-          <span>Об <span className="text-slate-200">{форматЧисла(монета.оборотUsdt)}</span></span>
-          <span>Изм <span className={цветИзм(монета.изменение24ч)}>{монета.изменение24ч.toFixed(2)}%</span></span>
-          <span>Вол <span className="text-slate-200">{монета.волатильность.toFixed(2)}%</span></span>
-          {монета.сделки24ч > 0 ? (
-            <span>Сд <span className="text-slate-200">{форматЧисла(монета.сделки24ч)}</span></span>
-          ) : null}
-          <span>
-            Корр <span className={Math.abs(монета.корреляцияBtc) < 0.45 ? "text-emerald-400" : "text-slate-200"}>{монета.корреляцияBtc.toFixed(2)}</span>
-          </span>
-        </div>
       </header>
       <div className="график">
         <div ref={холст} className="график-холст" />

@@ -145,7 +145,7 @@ button { font: inherit; }
 .карточка-сделка-минус .карточка-сделка-pnl { color: #fb7185; }
 
 .шапка {
-  padding: 8px 10px 6px;
+  padding: 6px 8px 4px;
   border-bottom: 1px solid #1a2430;
   background: rgba(8, 12, 16, 0.45);
   flex-shrink: 0;
@@ -153,19 +153,91 @@ button { font: inherit; }
 
 .шапка-ряд {
   display: flex;
-  height: 28px;
+  height: 26px;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 
-.метрики {
-  margin-top: 4px;
+.шапка-имя {
+  min-width: 4.2em;
+  max-width: 7.2em;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.шапка-цена {
+  flex: none;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.шапка-черта {
+  width: 1px;
+  height: 12px;
+  flex: none;
+  background: #2a3848;
+}
+
+.шапка-статы {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
+  gap: 8px;
+  min-width: 64px;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: #8b9aab;
   font-size: 10px;
-  color: #64748b;
+  white-space: nowrap;
+}
+
+.шапка-статы em {
+  margin-right: 3px;
+  color: #667588;
+  font-style: normal;
+}
+
+.шапка-статы b {
+  font-weight: 500;
+  color: #d7e0ea;
+}
+
+.шапка-тф {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+}
+
+.шапка-тф .тф {
+  height: 22px;
+  min-width: 26px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 22px;
+}
+
+.шапка-тф .полный {
+  width: 22px;
+  height: 22px;
+}
+
+.шапка-статы span {
+  display: inline-flex;
+  align-items: center;
+}
+
+.шапка-статы span + span::before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  margin-right: 8px;
+  border-radius: 99px;
+  background: #3a4a5c;
 }
 
 .картина {
@@ -305,15 +377,86 @@ button { font: inherit; }
 }
 .терминал-шапка {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 6px 10px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
   border: 1px solid #1c2834;
   border-radius: 14px;
   background: #0d131a;
-  flex-wrap: wrap;
   flex-shrink: 0;
+}
+.терминал-верх {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.терминал-имя {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: none;
+}
+.терминал-тикер {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+.терминал-цена { font-size: 14px; font-weight: 650; }
+.терминал-изм { font-size: 12px; }
+.терминал-статы {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 180px;
+  overflow: hidden;
+  color: #8b9aab;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.терминал-статы span { display: inline-flex; align-items: center; }
+.терминал-статы span + span::before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  margin-right: 12px;
+  border-radius: 99px;
+  background: #3a4a5c;
+}
+.терминал-статы em {
+  margin-right: 4px;
+  color: #667588;
+  font-style: normal;
+}
+.терминал-статы b { font-weight: 500; color: #d7e0ea; }
+.терминал-позиция {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.терминал-действия {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}
+.терминал-тф {
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9px;
+  background: #101820;
+}
+.терминал-закрыть { min-width: 28px; padding: 0 8px; }
+.терминал-статус {
+  min-height: 18px;
+  padding: 0 2px;
+  line-height: 18px;
 }
 .терминал-поле {
   display: flex;
@@ -453,13 +596,16 @@ button { font: inherit; }
   }
 }
 
-@container (max-width: 360px) {
-  .метрики { display: none; }
-  .шапка-ряд { height: 26px; }
+@container (max-width: 620px) {
+  .шапка-статы span:nth-child(n + 4) { display: none; }
 }
 
-@container (max-height: 220px) {
-  .метрики { display: none; }
+@container (max-width: 520px) {
+  .шапка-статы span:nth-child(n + 3) { display: none; }
+}
+
+@container (max-width: 400px) {
+  .шапка-статы span:nth-child(n + 2) { display: none; }
 }
 
 ::-webkit-scrollbar { width: 8px; height: 8px; }
