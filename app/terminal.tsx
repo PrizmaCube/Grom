@@ -74,7 +74,9 @@ const ТАЙМФРЕЙМЫ: Таймфрейм[] = ["1m", "5m", "15m", "1h"];
 const СМЕЩЕНИЕ_ЕКБ = 5 * 60 * 60 * 1000;
 const ШАГ_МС: Record<Таймфрейм, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
 const ОТСТУП_СПРАВА = 18;
-const ПОРОГ_PX = 10;
+const ПОРОГ_PX = 22;
+type ШагКликов = "вход" | "tp" | "sl";
+const ПОДПИСЬ_ШАГА: Record<ШагКликов, string> = { вход: "лимитка", tp: "tp", sl: "sl" };
 
 function форматПлотности(значение: number): string {
   if (!Number.isFinite(значение) || значение <= 0) return "—";
@@ -364,8 +366,10 @@ export function Терминал({
   const планSlRef = useRef(0);
   const планШлём = useRef(false);
   const ценаRef = useRef(монета.цена);
-  const тянемRef = useRef<{ id: string; роль: "лимит" | "tp" | "sl" | "стоп"; цена: number } | null>(null);
+  const тянемRef = useRef<{ id: string; роль: "лимит" | "tp" | "sl" | "стоп"; цена: number; план?: boolean } | null>(null);
   const пропускКлика = useRef(false);
+  const шагКликовRef = useRef<ШагКликов>("вход");
+  const меткаКурсораRef = useRef<HTMLDivElement | null>(null);
   const правкаRef = useRef(false);
   const занятоЗамены = useRef(false);
   const ждатьЗамену = useRef<(() => Promise<void>) | null>(null);
@@ -594,6 +598,8 @@ export function Терминал({
           планSlRef.current = 0;
           нарисоватьЛинииRef.current();
         }
+        шагКликовRef.current = "tp";
+        if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА.tp;
       }
     },
     [действие, колвоМонет, монета.символ, сторонаПозиции]
@@ -616,6 +622,8 @@ export function Терминал({
             ? `${вид.toUpperCase()} ${форматЦены(цена)} · встанет после открытия позиции`
             : `${вид.toUpperCase()} ${форматЦены(цена)} · поставьте вход ЛКМ`
         );
+        шагКликовRef.current = вид === "tp" ? "sl" : "вход";
+        if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
         return;
       }
       const лонг = п.колво > 0 && !/SHORT/i.test(п.сторона);
@@ -647,6 +655,8 @@ export function Терминал({
         });
         if (вид === "tp") планTpRef.current = 0;
         else планSlRef.current = 0;
+        шагКликовRef.current = вид === "tp" ? "sl" : "вход";
+        if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
         return;
       }
       const ответ = await действие({
@@ -660,6 +670,8 @@ export function Терминал({
         if (вид === "tp") планTpRef.current = 0;
         else планSlRef.current = 0;
         setОшибка("");
+        шагКликовRef.current = вид === "tp" ? "sl" : "вход";
+        if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
       }
     },
     [действие]
@@ -667,13 +679,45 @@ export function Терминал({
 
   const отменить = useCallback(
     async (id: string) => {
-      await действие({ действие: "отмена", id });
+      const цель = ордераRef.current.find((о) => о.id === id);
+      const роль = цель ? рольОрдера(цель, позицииRef.current[0]?.сторона) : "другое";
+      const защита =
+        роль === "лимит" || роль === "стоп"
+          ? ордераRef.current.filter((о) => {
+              const р = рольОрдера(о, позицииRef.current[0]?.сторона);
+              return о.id !== id && (р === "tp" || р === "sl");
+            })
+          : [];
+      await действие({ действие: "отмена", id }, true);
+      for (const о of защита) {
+        await действие({ действие: "отмена", id: о.id }, true);
+      }
+      if (роль === "лимит" || роль === "стоп") {
+        планTpRef.current = 0;
+        планSlRef.current = 0;
+        шагКликовRef.current = "вход";
+        if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА.вход;
+        setОшибка("");
+      }
+      const убрать = new Set([id, ...защита.map((о) => о.id)]);
+      const след = ордераRef.current.filter((о) => !убрать.has(о.id));
+      ордераRef.current = след;
+      setОрдера(след);
+      нарисоватьЛинииRef.current();
+      await снимок();
+      onСчёт?.();
     },
-    [действие]
+    [действие, снимок, onСчёт]
   );
 
   const отменитьВсе = useCallback(async () => {
     await действие({ действие: "отменаВсе" });
+    планTpRef.current = 0;
+    планSlRef.current = 0;
+    шагКликовRef.current = "вход";
+    if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА.вход;
+    нарисоватьЛинииRef.current();
+    setОшибка("");
   }, [действие]);
 
   const закрытьПозицию = useCallback(
@@ -1233,16 +1277,22 @@ export function Терминал({
       обновитьПлотности();
 
       const найтиОрдерУ = (y: number) => {
-        let лучший: { ордер: ОрдерТерминала; роль: "лимит" | "tp" | "sl" | "стоп"; dist: number } | null = null;
+        let лучший: { id: string; роль: "лимит" | "tp" | "sl" | "стоп"; цена: number; план?: boolean; dist: number } | null = null;
         const сторонаПозиции = позицииRef.current[0]?.сторона;
+        const учесть = (id: string, роль: "лимит" | "tp" | "sl" | "стоп", цена: number, план: boolean) => {
+          if (!(цена > 0)) return;
+          const cy = свечи.priceToCoordinate(цена);
+          if (cy == null) return;
+          const dist = Math.abs(cy - y);
+          if (dist <= ПОРОГ_PX && (!лучший || dist < лучший.dist)) лучший = { id, роль, цена, план, dist };
+        };
         for (const о of ордераRef.current) {
           const роль = рольОрдера(о, сторонаПозиции);
           if (роль === "другое") continue;
-          const cy = свечи.priceToCoordinate(ценаОрдера(о));
-          if (cy == null) continue;
-          const dist = Math.abs(cy - y);
-          if (dist <= ПОРОГ_PX && (!лучший || dist < лучший.dist)) лучший = { ордер: о, роль, dist };
+          учесть(о.id, роль, ценаОрдера(о), false);
         }
+        учесть("plan-tp", "tp", планTpRef.current, true);
+        учесть("plan-sl", "sl", планSlRef.current, true);
         return лучший;
       };
 
@@ -1253,7 +1303,20 @@ export function Терминал({
         return округлить(сырая, шаг);
       };
 
+      const подписьРоли = (роль: "лимит" | "tp" | "sl" | "стоп", цена: number) => {
+        if (роль === "tp") return `TP ${форматЦены(цена)}`;
+        if (роль === "sl") return `SL ${форматЦены(цена)}`;
+        if (роль === "стоп") return `Stop ${форматЦены(цена)}`;
+        return `L ${форматЦены(цена)}`;
+      };
+
       const холстЭл = холст.current;
+      const метка = document.createElement("div");
+      метка.className = "терминал-курсор";
+      метка.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
+      холстЭл.appendChild(метка);
+      меткаКурсораRef.current = метка;
+
       const наDown = (e: PointerEvent) => {
         if (e.button !== 0) return;
         const rect = холстЭл.getBoundingClientRect();
@@ -1262,20 +1325,33 @@ export function Терминал({
         if (!найден) return;
         e.preventDefault();
         e.stopPropagation();
-        тянемRef.current = { id: найден.ордер.id, роль: найден.роль, цена: ценаОрдера(найден.ордер) };
+        тянемRef.current = { id: найден.id, роль: найден.роль, цена: найден.цена, план: найден.план };
         пропускКлика.current = true;
         холстЭл.setPointerCapture(e.pointerId);
         chart.applyOptions({ handleScroll: { pressedMouseMove: false, horzTouchDrag: false } });
       };
       const наMove = (e: PointerEvent) => {
+        const rect = холстЭл.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        if (меткаКурсораRef.current) {
+          меткаКурсораRef.current.style.transform = `translate(${Math.round(x + 14)}px, ${Math.round(y + 12)}px)`;
+          меткаКурсораRef.current.style.opacity = "1";
+          меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
+        }
         const тянем = тянемRef.current;
         if (!тянем) return;
-        const rect = холстЭл.getBoundingClientRect();
-        const цена = ценаПоY(e.clientY - rect.top);
+        e.preventDefault();
+        const цена = ценаПоY(y);
         if (цена == null) return;
         тянем.цена = цена;
-        const линия = линииRef.current.get(`ord-${тянем.id}`);
-        линия?.applyOptions({ price: цена, title: `${тянем.роль === "tp" ? "TP" : тянем.роль === "sl" ? "SL" : "L"} ${форматЦены(цена)}` });
+        const ключЛинии = тянем.план ? тянем.id : `ord-${тянем.id}`;
+        const линия = линииRef.current.get(ключЛинии);
+        линия?.applyOptions({ price: цена, title: подписьРоли(тянем.роль, цена) });
+        if (тянем.план) {
+          if (тянем.роль === "tp") планTpRef.current = цена;
+          else if (тянем.роль === "sl") планSlRef.current = цена;
+        }
       };
       const наUp = (e: PointerEvent) => {
         const тянем = тянемRef.current;
@@ -1284,15 +1360,23 @@ export function Терминал({
         const цена = ценаПоY(e.clientY - rect.top) ?? тянем.цена;
         const id = тянем.id;
         const роль = тянем.роль;
+        const план = тянем.план;
         тянемRef.current = null;
-        const след = ордераRef.current.map((о) =>
-          о.id === id
-            ? { ...о, цена: роль === "лимит" ? цена : о.цена, стоп: роль === "лимит" ? о.стоп : цена }
-            : о
-        );
-        ордераRef.current = след;
-        setОрдера(след);
-        отправитьЗаменуRef.current(id, цена);
+        if (план) {
+          if (роль === "tp") планTpRef.current = цена;
+          else if (роль === "sl") планSlRef.current = цена;
+          нарисоватьЛинииRef.current();
+          if (позицииRef.current[0]) void выставитьЗащитуRef.current(роль === "tp" ? "tp" : "sl", цена);
+        } else {
+          const след = ордераRef.current.map((о) =>
+            о.id === id
+              ? { ...о, цена: роль === "лимит" ? цена : о.цена, стоп: роль === "лимит" ? о.стоп : цена }
+              : о
+          );
+          ордераRef.current = след;
+          setОрдера(след);
+          отправитьЗаменуRef.current(id, цена);
+        }
         chart.applyOptions({ handleScroll: { pressedMouseMove: true, horzTouchDrag: true } });
         window.setTimeout(() => {
           пропускКлика.current = false;
@@ -1303,20 +1387,33 @@ export function Терминал({
         const найден = найтиОрдерУ(e.clientY - rect.top);
         if (!найден) return;
         e.preventDefault();
-        void отменитьRef.current(найден.ордер.id);
+        if (найден.план) {
+          if (найден.роль === "tp") планTpRef.current = 0;
+          else планSlRef.current = 0;
+          нарисоватьЛинииRef.current();
+          return;
+        }
+        void отменитьRef.current(найден.id);
+      };
+      const наLeave = () => {
+        if (меткаКурсораRef.current) меткаКурсораRef.current.style.opacity = "0";
       };
 
       холстЭл.addEventListener("pointerdown", наDown, true);
       холстЭл.addEventListener("pointermove", наMove);
       холстЭл.addEventListener("pointerup", наUp);
       холстЭл.addEventListener("pointercancel", наUp);
+      холстЭл.addEventListener("pointerleave", наLeave);
       холстЭл.addEventListener("contextmenu", наКонтекст);
       снятьСлушатели = () => {
         холстЭл.removeEventListener("pointerdown", наDown, true);
         холстЭл.removeEventListener("pointermove", наMove);
         холстЭл.removeEventListener("pointerup", наUp);
         холстЭл.removeEventListener("pointercancel", наUp);
+        холстЭл.removeEventListener("pointerleave", наLeave);
         холстЭл.removeEventListener("contextmenu", наКонтекст);
+        метка.remove();
+        if (меткаКурсораRef.current === метка) меткаКурсораRef.current = null;
       };
 
       chart.subscribeClick((param) => {
@@ -1325,9 +1422,18 @@ export function Терминал({
         const цена = ценаПоY(param.point.y);
         if (цена == null) return;
         const ev = param.sourceEvent;
-        if (ev?.shiftKey) void выставитьЗащитуRef.current("sl", цена);
-        else if (ev?.ctrlKey || ev?.metaKey) void выставитьЗащитуRef.current("tp", цена);
-        else void выставитьЛимитRef.current(цена);
+        if (ev?.shiftKey) {
+          void выставитьЗащитуRef.current("sl", цена);
+          return;
+        }
+        if (ev?.ctrlKey || ev?.metaKey) {
+          void выставитьЗащитуRef.current("tp", цена);
+          return;
+        }
+        const шаг = шагКликовRef.current;
+        if (шаг === "вход") void выставитьЛимитRef.current(цена);
+        else if (шаг === "tp") void выставитьЗащитуRef.current("tp", цена);
+        else void выставитьЗащитуRef.current("sl", цена);
       });
     })();
     return () => {
@@ -1465,7 +1571,7 @@ export function Терминал({
         <aside className="терминал-боковая">
           {позиции.length === 0 ? (
             <div className="терминал-карточка text-xs text-slate-500">
-              ЛКМ — вход выбранной стороны. Ctrl+ЛКМ — TP, Shift+ЛКМ — SL (можно до открытия: встанут после входа). Крестик закрывает позицию.
+              ЛКМ по кругу: лимитка → tp → sl. Можно тянуть линии. Отмена входа снимает TP/SL. Ctrl+ЛКМ / Shift+ЛКМ — сразу TP/SL.
             </div>
           ) : (
             позиции.map((п) => {
