@@ -273,6 +273,7 @@ export function рольОрдера(
   const т = ордер.тип.toUpperCase();
   if (т.includes("TAKE_PROFIT") || т === "TP" || т === "TAKE_PROFIT_MARKET" || т === "TAKE_PROFIT_LIMIT") return "tp";
   if (т === "LIMIT") return "лимит";
+  if (т === "TRIGGER_MARKET" || т === "TRIGGER_LIMIT" || т === "TRIGGER") return "стоп";
   if (т.includes("STOP") || т === "SL" || т === "STOP_MARKET" || т === "STOP_LOSS" || т === "STOP_LOSS_MARKET") {
     const сторона = (ордер.сторона ?? "").toUpperCase();
     const позиция = (ордер.позиция ?? "").toUpperCase();
@@ -485,7 +486,7 @@ export function Терминал({
         return json;
       } catch (e) {
         const сообщение = e instanceof Error ? e.message : "Ошибка ордера";
-        setОшибка(сообщение);
+        if (!тихий) setОшибка(сообщение);
         return undefined;
       } finally {
         if (!тихий) setЗанято(false);
@@ -550,7 +551,7 @@ export function Терминал({
         символ: монета.символ,
         сторона,
         позиция,
-        тип: черезРынок ? "STOP_MARKET" : "LIMIT",
+        тип: черезРынок ? "TRIGGER_MARKET" : "LIMIT",
         цена: черезРынок ? 0 : цена,
         стоп: черезРынок ? цена : 0,
         колво: qty,
@@ -558,7 +559,11 @@ export function Терминал({
       };
       setОрдера((прошлые) => [...прошлые.filter((о) => о.id !== id), черновик]);
       const сторонаПлеча = dualRef.current ? позиция : "BOTH";
-      await действие({ действие: "плечо", плечо: плечоRef.current, сторона: сторонаПлеча }, true);
+      try {
+        await действие({ действие: "плечо", плечо: плечоRef.current, сторона: сторонаПлеча }, true);
+      } catch {
+        /* плечо уже стоит — ордер всё равно ставим */
+      }
       const ответ = await действие({
         действие: черезРынок ? "стоп" : "лимит",
         сторона,
@@ -567,6 +572,7 @@ export function Терминал({
         колво: qty,
       });
       if (!ответ) setОрдера((прошлые) => прошлые.filter((о) => о.id !== id));
+      else setОшибка("");
     },
     [действие, колвоМонет, монета.символ, сторонаПозиции]
   );

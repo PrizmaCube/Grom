@@ -1336,9 +1336,7 @@ export default function Страница() {
 
   useEffect(() => {
     void загрузитьРынок(режим);
-    void загрузитьБаланс(режим);
     void загрузитьСчёт(режим);
-    // Счёт/баланс живут на listenKey WS; редкий REST только страховка.
     const рынокТаймер = window.setInterval(() => void загрузитьРынок(режим), 5 * 60 * 1000);
     const счётТаймер = window.setInterval(() => void загрузитьСчёт(режим), 2 * 60_000);
     const наЯвь = () => {
@@ -1353,7 +1351,7 @@ export default function Страница() {
       window.removeEventListener("focus", наЯвь);
       document.removeEventListener("visibilitychange", наЯвь);
     };
-  }, [режим, загрузитьРынок, загрузитьБаланс, загрузитьСчёт]);
+  }, [режим, загрузитьРынок, загрузитьСчёт]);
 
   const разобратьПакет = useCallback((текст: string) => {
     try {
@@ -1376,9 +1374,15 @@ export default function Страница() {
             const usdt = пакет.a?.B?.find((б) => б.a === "USDT" || б.a === "VST") ??
               ((пакет as { data?: { a?: { B?: { a?: string; wb?: string; cw?: string }[] } } }).data?.a?.B ?? []).find((б) => б.a === "USDT" || б.a === "VST");
             if (usdt) {
+              const эквити = Number(usdt.cw ?? usdt.wb ?? 0);
+              const доступно = Number((usdt as { availableMargin?: string; availableBalance?: string }).availableMargin
+                ?? (usdt as { availableBalance?: string }).availableBalance
+                ?? usdt.wb
+                ?? эквити);
               setБаланс((прошлый) => ({
-                ...прошлый,
-                эквити: Number(usdt.cw ?? usdt.wb ?? прошлый.эквити),
+                эквити: Number.isFinite(эквити) && эквити > 0 ? эквити : прошлый.эквити,
+                доступно: Number.isFinite(доступно) && доступно >= 0 ? доступно : прошлый.доступно,
+                нереализовано: прошлый.нереализовано,
               }));
             }
             if (событие.позиции?.length) {
@@ -1424,9 +1428,11 @@ export default function Страница() {
       if (пакет.e === "ACCOUNT_UPDATE") {
         const usdt = пакет.a?.B?.find((б) => б.a === "USDT" || б.a === "VST");
         if (usdt) {
+          const эквити = Number(usdt.cw ?? usdt.wb ?? 0);
           setБаланс((прошлый) => ({
             ...прошлый,
-            эквити: Number(usdt.cw ?? usdt.wb ?? прошлый.эквити),
+            эквити: Number.isFinite(эквити) && эквити > 0 ? эквити : прошлый.эквити,
+            доступно: Number(usdt.wb ?? прошлый.доступно),
           }));
         }
         return;
@@ -1522,12 +1528,11 @@ export default function Страница() {
   useEffect(() => {
     if (!символы) return;
     const список = символы.split(",");
-    // trade+ticker+kline+depth100: максимум 36 каналов при 9 монетах (лимит 40).
+    // trade + kline + depth20: легче, чем ticker+depth100 — меньше обрывов WS 1006.
     const каналы = [
       ...список.map((с) => `${с}@trade`),
-      ...список.map((с) => `${с}@ticker`),
       ...каналыТф.split(",").filter(Boolean),
-      ...список.map((с) => `${с}@depth100@500ms`),
+      ...список.map((с) => `${с}@depth20@500ms`),
     ];
     const поток = new EventSource(`/api/potok?каналы=${encodeURIComponent(каналы.join(","))}`);
     поток.onopen = () => setПоток(true);
@@ -1540,14 +1545,29 @@ export default function Страница() {
     let источник: EventSource | null = null;
     let listenKey = "";
     let продление: number | null = null;
-    void (async () => {
+    let переподключение: number | null = null;
+    let жив = true;
+
+    const открытьСчёт = async () => {
+      if (!жив) return;
       try {
         const ответ = await fetch(`/api/balans?режим=${режим}`, { method: "POST" });
         const json = await ответ.json();
-        if (!json.listenKey) return;
+        if (!json.listenKey || !жив) return;
         listenKey = json.listenKey;
+        источник?.close();
         источник = new EventSource(`/api/potok?режим=${режим}&listenKey=${encodeURIComponent(listenKey)}`);
+        источник.onopen = () => setПоток(true);
         источник.onmessage = (событие) => разобратьRef.current(событие.data);
+        источник.onerror = () => {
+          setПоток(false);
+          источник?.close();
+          источник = null;
+          if (!жив) return;
+          if (переподключение) window.clearTimeout(переподключение);
+          переподключение = window.setTimeout(() => void открытьСчёт(), 2500);
+        };
+        if (продление) window.clearInterval(продление);
         продление = window.setInterval(() => {
           void fetch(`/api/balans?режим=${режим}`, {
             method: "PUT",
@@ -1555,15 +1575,22 @@ export default function Страница() {
             body: JSON.stringify({ listenKey }),
           });
         }, 25 * 60 * 1000);
+        // Первый REST-баланс один раз; дальше только ACCOUNT_UPDATE по WS.
+        void загрузитьБаланс(режим);
       } catch (ошибка) {
         console.error("[поток] счёт:", ошибка);
+        if (жив) переподключение = window.setTimeout(() => void открытьСчёт(), 4000);
       }
-    })();
+    };
+
+    void открытьСчёт();
     return () => {
+      жив = false;
       if (продление) window.clearInterval(продление);
+      if (переподключение) window.clearTimeout(переподключение);
       источник?.close();
     };
-  }, [режим]);
+  }, [режим, загрузитьБаланс]);
 
   useEffect(() => {
     let жив = true;

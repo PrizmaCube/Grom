@@ -65,11 +65,12 @@ export async function POST(запрос: NextRequest) {
       if (!(stopPrice > 0) || !(quantity > 0)) {
         return NextResponse.json({ ошибка: "Нужны цена и количество стопа" }, { status: 400 });
       }
+      // TRIGGER_MARKET открывает позицию по триггеру; STOP_MARKET на BingX ждёт существующую позицию → 109420.
       const данные = await выставитьОрдер(режим, {
         symbol: символ,
         side: тело.сторона,
         positionSide: тело.позиция,
-        type: "STOP_MARKET",
+        type: "TRIGGER_MARKET",
         stopPrice,
         quantity,
         workingType: "CONTRACT_PRICE",

@@ -8,8 +8,8 @@ export async function GET(запрос: NextRequest) {
   try {
     const пинг = await пингБиржи(режим);
     return NextResponse.json({ пинг });
-  } catch (ошибка) {
-    const сообщение = ошибка instanceof Error ? ошибка.message : "нет пинга";
-    return NextResponse.json({ ошибка: сообщение, пинг: null }, { status: 502 });
+  } catch {
+    // сеть мигает — не шумим 502, клиент покажет «—»
+    return NextResponse.json({ пинг: null }, { status: 200 });
   }
 }
