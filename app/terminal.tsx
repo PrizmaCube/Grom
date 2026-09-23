@@ -74,7 +74,7 @@ const ТАЙМФРЕЙМЫ: Таймфрейм[] = ["1m", "5m", "15m", "1h"];
 const СМЕЩЕНИЕ_ЕКБ = 5 * 60 * 60 * 1000;
 const ШАГ_МС: Record<Таймфрейм, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
 const ОТСТУП_СПРАВА = 18;
-const ПОРОГ_PX = 22;
+const ПОРОГ_PX = 28;
 type ШагКликов = "вход" | "tp" | "sl";
 const ПОДПИСЬ_ШАГА: Record<ШагКликов, string> = { вход: "лимитка", tp: "tp", sl: "sl" };
 
@@ -852,15 +852,29 @@ export function Терминал({
     if (!свечи) return;
     const нужные = new Set<string>();
     const last = ценаRef.current;
-    const база = базаВхода(позицииRef.current, ордераRef.current, last);
-    const добавить = (id: string, price: number, color: string, title: string, lineStyle: number) => {
+    const тянем = тянемRef.current;
+    const база =
+      тянем && (тянем.роль === "лимит" || тянем.роль === "стоп")
+        ? тянем.цена
+        : базаВхода(позицииRef.current, ордераRef.current, last);
+    const добавить = (id: string, price: number, color: string, title: string, lineStyle: number, толщина: 1 | 2 | 3 = 1) => {
       if (!(price > 0)) return;
       нужные.add(id);
       const есть = линииRef.current.get(id);
-      const опции = { price, color, title, lineWidth: 1 as const, lineStyle, axisLabelVisible: true, axisLabelColor: color, axisLabelTextColor: "#071018" };
+      const опции = {
+        price,
+        color,
+        title,
+        lineWidth: толщина,
+        lineStyle,
+        axisLabelVisible: true,
+        axisLabelColor: color,
+        axisLabelTextColor: "#071018",
+      };
       if (есть) есть.applyOptions(опции);
       else линииRef.current.set(id, свечи.createPriceLine(опции));
     };
+
     for (const п of позицииRef.current) {
       const pnl = pnlПозиции(п, last);
       const лонг = п.колво > 0 && !/SHORT/i.test(п.сторона);
@@ -869,25 +883,37 @@ export function Терминал({
       добавить(`pos-${п.сторона}`, п.средняя, цвет, `${сторона} ${форматPnl(pnl)}`, 0);
       if (п.ликвидация > 0) добавить(`liq-${п.сторона}`, п.ликвидация, "#fb7185", `Ликвидация ${форматЦены(п.ликвидация)}`, 2);
     }
-    if (планTpRef.current > 0) добавить("plan-tp", планTpRef.current, "#86efac", подписьTpSl("tp", планTpRef.current, база), 1);
-    if (планSlRef.current > 0) добавить("plan-sl", планSlRef.current, "#fda4af", подписьTpSl("sl", планSlRef.current, база), 1);
+
+    const ценаПланаTp = тянем?.план && тянем.роль === "tp" ? тянем.цена : планTpRef.current;
+    const ценаПланаSl = тянем?.план && тянем.роль === "sl" ? тянем.цена : планSlRef.current;
+    if (ценаПланаTp > 0) {
+      добавить("plan-tp", ценаПланаTp, "#86efac", подписьTpSl("tp", ценаПланаTp, база), 1, тянем?.план && тянем.роль === "tp" ? 3 : 1);
+    }
+    if (ценаПланаSl > 0) {
+      добавить("plan-sl", ценаПланаSl, "#fda4af", подписьTpSl("sl", ценаПланаSl, база), 1, тянем?.план && тянем.роль === "sl" ? 3 : 1);
+    }
+
     const сторонаПозиции = позицииRef.current[0]?.сторона;
     for (const о of ордераRef.current) {
-      if (тянемRef.current?.id === о.id) continue;
-      const роль = рольОрдера(о, сторонаПозиции);
-      const цена = ценаОрдера(о);
+      const тянемЭтот = тянем && !тянем.план && тянем.id === о.id;
+      const роль = тянемЭтот ? тянем!.роль : рольОрдера(о, сторонаПозиции);
+      const цена = тянемЭтот ? тянем!.цена : ценаОрдера(о);
+      const толщина: 1 | 2 | 3 = тянемЭтот ? 3 : 2;
       if (роль === "лимит" || роль === "стоп") {
         const цвет = о.сторона === "BUY" ? "#38bdf8" : "#fb923c";
         const имя = роль === "стоп" ? (о.сторона === "BUY" ? "Stop Buy" : "Stop Sell") : о.сторона === "BUY" ? "Buy" : "Sell";
-        добавить(`ord-${о.id}`, цена, цвет, `${имя} ${форматЦены(цена)}`, 2);
+        добавить(`ord-${о.id}`, цена, цвет, `${имя} ${форматЦены(цена)}`, 2, толщина);
       } else if (роль === "tp") {
-        добавить(`ord-${о.id}`, цена, "#22c55e", подписьTpSl("tp", цена, база), 2);
+        добавить(`ord-${о.id}`, цена, "#22c55e", подписьTpSl("tp", цена, база), 2, толщина);
       } else if (роль === "sl") {
-        добавить(`ord-${о.id}`, цена, "#f43f5e", подписьTpSl("sl", цена, база), 2);
+        добавить(`ord-${о.id}`, цена, "#f43f5e", подписьTpSl("sl", цена, база), 2, толщина);
       }
     }
+
     for (const [id, линия] of линииRef.current) {
       if (!нужные.has(id)) {
+        // Не трогаем линию, которую сейчас тянем — иначе она «пропадает».
+        if (тянем && (id === `ord-${тянем.id}` || id === тянем.id)) continue;
         try {
           свечи.removePriceLine(линия);
         } catch {
@@ -896,9 +922,11 @@ export function Терминал({
         линииRef.current.delete(id);
       }
     }
-    пересчитатьМасштабRef.current();
-    показатьЛиквRef.current();
-    window.requestAnimationFrame(() => показатьЛиквRef.current());
+    if (!тянем) {
+      пересчитатьМасштабRef.current();
+      показатьЛиквRef.current();
+      window.requestAnimationFrame(() => показатьЛиквRef.current());
+    }
   }, []);
 
   const выставитьЛимитRef = useRef(выставитьЛимит);
@@ -1351,18 +1379,34 @@ export function Терминал({
       };
 
       const ценаПоY = (y: number) => {
-        const сырая = свечи.coordinateToPrice(y);
+        const высота = холст.current?.clientHeight ?? 0;
+        const yClamp = высота > 8 ? Math.max(4, Math.min(высота - 4, y)) : y;
+        const сырая = свечи.coordinateToPrice(yClamp);
         if (сырая == null) return null;
         const шаг = спекаRef.current.шагЦены || точностьЦены(монета.цена).minMove;
         return округлить(сырая, шаг);
       };
 
+      const базаСейчас = () => {
+        const тянем = тянемRef.current;
+        if (тянем && (тянем.роль === "лимит" || тянем.роль === "стоп")) return тянем.цена;
+        return базаВхода(позицииRef.current, ордераRef.current, ценаRef.current);
+      };
+
       const подписьРоли = (роль: "лимит" | "tp" | "sl" | "стоп", цена: number) => {
-        const база = базаВхода(позицииRef.current, ордераRef.current, ценаRef.current);
+        const база = базаСейчас();
         if (роль === "tp") return подписьTpSl("tp", цена, база);
         if (роль === "sl") return подписьTpSl("sl", цена, база);
         if (роль === "стоп") return `Stop ${форматЦены(цена)}`;
         return `L ${форматЦены(цена)}`;
+      };
+
+      const обновитьМеткуКурсора = (x: number, y: number, текст?: string) => {
+        if (!меткаКурсораRef.current) return;
+        меткаКурсораRef.current.style.transform = `translate(${Math.round(x + 14)}px, ${Math.round(y + 12)}px)`;
+        меткаКурсораRef.current.style.opacity = "1";
+        меткаКурсораRef.current.textContent = текст ?? ПОДПИСЬ_ШАГА[шагКликовRef.current];
+        меткаКурсораRef.current.dataset.drag = текст ? "1" : "0";
       };
 
       const холстЭл = холст.current;
@@ -1383,59 +1427,65 @@ export function Терминал({
         тянемRef.current = { id: найден.id, роль: найден.роль, цена: найден.цена, план: найден.план };
         пропускКлика.current = true;
         холстЭл.setPointerCapture(e.pointerId);
-        chart.applyOptions({ handleScroll: { pressedMouseMove: false, horzTouchDrag: false } });
+        chart.applyOptions({ handleScroll: { pressedMouseMove: false, horzTouchDrag: false }, handleScale: { axisPressedMouseMove: false } });
+        const ключ = найден.план ? найден.id : `ord-${найден.id}`;
+        линииRef.current.get(ключ)?.applyOptions({
+          lineWidth: 3,
+          title: подписьРоли(найден.роль, найден.цена),
+        });
+        обновитьМеткуКурсора(e.clientX - rect.left, y, подписьРоли(найден.роль, найден.цена));
       };
       const наMove = (e: PointerEvent) => {
         const rect = холстЭл.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
-        if (меткаКурсораRef.current) {
-          меткаКурсораRef.current.style.transform = `translate(${Math.round(x + 14)}px, ${Math.round(y + 12)}px)`;
-          меткаКурсораRef.current.style.opacity = "1";
-          меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
-        }
         const тянем = тянемRef.current;
-        if (!тянем) return;
+        if (!тянем) {
+          обновитьМеткуКурсора(x, y);
+          return;
+        }
         e.preventDefault();
         const цена = ценаПоY(y);
         if (цена == null) return;
         тянем.цена = цена;
-        const ключЛинии = тянем.план ? тянем.id : `ord-${тянем.id}`;
-        const линия = линииRef.current.get(ключЛинии);
-        линия?.applyOptions({ price: цена, title: подписьРоли(тянем.роль, цена) });
         if (тянем.план) {
           if (тянем.роль === "tp") планTpRef.current = цена;
           else if (тянем.роль === "sl") планSlRef.current = цена;
         }
-        // При движении входа/TP/SL сразу обновляем % на линиях защиты.
-        if (тянем.роль === "лимит" || тянем.роль === "стоп" || тянем.роль === "tp" || тянем.роль === "sl") {
-          const база =
-            тянем.роль === "лимит" || тянем.роль === "стоп"
-              ? цена
-              : базаВхода(
-                  позицииRef.current,
-                  ордераRef.current.map((о) =>
-                    о.id === тянем.id
-                      ? { ...о, цена: тянем.роль === "лимит" ? цена : о.цена, стоп: тянем.роль === "лимит" ? о.стоп : цена }
-                      : о
-                  ),
-                  ценаRef.current
-                );
+        const подпись = подписьРоли(тянем.роль, цена);
+        const ключЛинии = тянем.план ? тянем.id : `ord-${тянем.id}`;
+        let линия = линииRef.current.get(ключЛинии);
+        // Если линию снёс тик перерисовки — сразу восстанавливаем.
+        if (!линия && свечиRef.current) {
+          const цвет =
+            тянем.роль === "tp" ? (тянем.план ? "#86efac" : "#22c55e") : тянем.роль === "sl" ? (тянем.план ? "#fda4af" : "#f43f5e") : "#38bdf8";
+          линия = свечиRef.current.createPriceLine({
+            price: цена,
+            color: цвет,
+            title: подпись,
+            lineWidth: 3,
+            lineStyle: тянем.план ? 1 : 2,
+            axisLabelVisible: true,
+            axisLabelColor: цвет,
+            axisLabelTextColor: "#071018",
+          });
+          линииRef.current.set(ключЛинии, линия);
+        } else {
+          линия?.applyOptions({ price: цена, title: подпись, lineWidth: 3 });
+        }
+        обновитьМеткуКурсора(x, y, подпись);
+
+        // Обновляем % на остальных TP/SL при движении входа.
+        if (тянем.роль === "лимит" || тянем.роль === "стоп") {
+          const база = цена;
+          if (планTpRef.current > 0) линииRef.current.get("plan-tp")?.applyOptions({ title: подписьTpSl("tp", планTpRef.current, база) });
+          if (планSlRef.current > 0) линииRef.current.get("plan-sl")?.applyOptions({ title: подписьTpSl("sl", планSlRef.current, база) });
           const сторонаПоз = позицииRef.current[0]?.сторона;
-          if (планTpRef.current > 0 && !(тянем.план && тянем.роль === "tp")) {
-            линииRef.current.get("plan-tp")?.applyOptions({ title: подписьTpSl("tp", планTpRef.current, база) });
-          }
-          if (планSlRef.current > 0 && !(тянем.план && тянем.роль === "sl")) {
-            линииRef.current.get("plan-sl")?.applyOptions({ title: подписьTpSl("sl", планSlRef.current, база) });
-          }
           for (const о of ордераRef.current) {
             if (о.id === тянем.id) continue;
             const роль = рольОрдера(о, сторонаПоз);
             if (роль !== "tp" && роль !== "sl") continue;
             линииRef.current.get(`ord-${о.id}`)?.applyOptions({ title: подписьTpSl(роль, ценаОрдера(о), база) });
-          }
-          if (тянем.план && (тянем.роль === "tp" || тянем.роль === "sl")) {
-            линия?.applyOptions({ title: подписьTpSl(тянем.роль, цена, база) });
           }
         }
       };
@@ -1447,12 +1497,10 @@ export function Терминал({
         const id = тянем.id;
         const роль = тянем.роль;
         const план = тянем.план;
-        тянемRef.current = null;
+        тянем.цена = цена;
         if (план) {
           if (роль === "tp") планTpRef.current = цена;
           else if (роль === "sl") планSlRef.current = цена;
-          нарисоватьЛинииRef.current();
-          if (позицииRef.current[0]) void выставитьЗащитуRef.current(роль === "tp" ? "tp" : "sl", цена);
         } else {
           const след = ордераRef.current.map((о) =>
             о.id === id
@@ -1461,9 +1509,16 @@ export function Терминал({
           );
           ордераRef.current = след;
           setОрдера(след);
+        }
+        тянемRef.current = null;
+        нарисоватьЛинииRef.current();
+        if (план) {
+          if (позицииRef.current[0]) void выставитьЗащитуRef.current(роль === "tp" ? "tp" : "sl", цена);
+        } else {
           отправитьЗаменуRef.current(id, цена);
         }
-        chart.applyOptions({ handleScroll: { pressedMouseMove: true, horzTouchDrag: true } });
+        chart.applyOptions({ handleScroll: { pressedMouseMove: true, horzTouchDrag: true }, handleScale: { axisPressedMouseMove: true } });
+        обновитьМеткуКурсора(e.clientX - rect.left, e.clientY - rect.top);
         window.setTimeout(() => {
           пропускКлика.current = false;
         }, 400);
@@ -1482,6 +1537,7 @@ export function Терминал({
         void отменитьRef.current(найден.id);
       };
       const наLeave = () => {
+        if (тянемRef.current) return;
         if (меткаКурсораRef.current) меткаКурсораRef.current.style.opacity = "0";
       };
 

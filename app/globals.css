@@ -322,6 +322,15 @@ button { font: inherit; }
   white-space: nowrap;
   text-transform: lowercase;
   will-change: transform;
+  font-variant-numeric: tabular-nums;
+}
+.терминал-курсор[data-drag="1"] {
+  text-transform: none;
+  padding: 3px 9px;
+  background: rgba(8, 14, 20, 0.96);
+  border-color: rgba(226, 232, 240, 0.45);
+  color: #f8fafc;
+  font-size: 12px;
 }
 
 .плотности-подпись-слой {
