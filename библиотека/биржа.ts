@@ -945,30 +945,43 @@ function собратьКруги(исполнения: СделкаИстори
   return закрытые.sort((а, б) => б.время - а.время);
 }
 
-export async function историяСделок(режим: Режим, _запасныеСимволы: string[] = []): Promise<СделкаИстории[]> {
-  const конец = Date.now();
+const кэшИстории = new Map<string, { время: number; сделки: СделкаИстории[] }>();
+
+export async function историяСделок(режим: Режим, _запасныеСимволы: string[] = [], сброситьКэш = false): Promise<СделкаИстории[]> {
+  const ключКэша = `история:${режим}`;
+  const сейчас = Date.now();
+  const кэш = кэшИстории.get(ключКэша);
+  if (!сброситьКэш && кэш && сейчас - кэш.время < 40_000) return кэш.сделки;
+
+  const конец = сейчас;
   const начало = конец - 7 * 24 * 60 * 60 * 1000;
   const найденные: СделкаИстории[] = [];
-  // Только fills + income: positionHistory на demo жрёт лимит 100410 и валит свечи/счёт.
-  const [исполнения, доход] = await Promise.allSettled([
-    запросБиржи(режим, "GET", "/openApi/swap/v2/trade/allFillOrders", {
-      tradingUnit: "COIN",
-      startTs: начало,
-      endTs: конец,
-    }),
+
+  // Income = быстрый PnL; fills на demo часто висят — обрезаем 2.8с.
+  const [доход, исполнения] = await Promise.all([
     запросБиржи(режим, "GET", "/openApi/swap/v2/user/income", {
       incomeType: "REALIZED_PNL",
       startTime: начало,
       endTime: конец,
       limit: 100,
-    }),
+    }).catch(() => null),
+    Promise.race([
+      запросБиржи(режим, "GET", "/openApi/swap/v2/trade/allFillOrders", {
+        tradingUnit: "COIN",
+        startTs: начало,
+        endTs: конец,
+      }).catch(() => null),
+      new Promise<null>((r) => setTimeout(() => r(null), 2800)),
+    ]),
   ]);
-  if (исполнения.status === "fulfilled") {
-    for (const с of списокИз(исполнения.value).map(разобратьИсполнение)) if (с) найденные.push(с);
+
+  if (исполнения && typeof исполнения === "object") {
+    for (const с of списокИз(исполнения).map(разобратьИсполнение)) if (с) найденные.push(с);
   }
-  if (доход.status === "fulfilled") {
-    for (const с of списокИз(доход.value).map(разобратьИсполнение)) if (с) найденные.push(с);
+  if (доход && typeof доход === "object") {
+    for (const с of списокИз(доход).map(разобратьИсполнение)) if (с) найденные.push(с);
   }
+
   const смешанные = слитьСделки(найденные);
   const исполненияТолько = смешанные.filter((с) => с.колво && (с.выход || с.вход));
   const доходы = смешанные.filter((с) => Math.abs(с.pnl) > 0 && !с.колво);
@@ -982,7 +995,9 @@ export async function историяСделок(режим: Режим, _зап
     : позиции.length
       ? позиции
       : смешанные.filter((с) => с.pnl || (с.колво && с.выход));
-  return база.sort((а, б) => б.время - а.время).slice(0, 50);
+  const сделки = база.sort((а, б) => б.время - а.время).slice(0, 50);
+  кэшИстории.set(ключКэша, { время: Date.now(), сделки });
+  return сделки;
 }
 
 export async function отобратьРынок(режим: Режим): Promise<{

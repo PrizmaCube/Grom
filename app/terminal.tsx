@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { разобратьКартину, type КартинаПробоя } from "./картина";
+import { разобратьКартину, type КартинаПробоя, type ПамятьПлотности } from "./картина";
 
 type Режим = "demo" | "live";
 type Таймфрейм = "1m" | "5m" | "15m" | "1h";
@@ -311,6 +311,34 @@ export function ценаОрдера(ордер: ОрдерТерминала): 
   return рольОрдера(ордер) === "лимит" ? ордер.цена : ордер.стоп || ордер.цена;
 }
 
+/** Цена входа: позиция → pending entry → запас (текущая цена). */
+function базаВхода(позиции: ПозицияТерминала[], ордера: ОрдерТерминала[], запас = 0): number {
+  const п = позиции[0];
+  if (п && п.средняя > 0) return п.средняя;
+  const сторонаПоз = п?.сторона;
+  for (const о of ордера) {
+    const роль = рольОрдера(о, сторонаПоз);
+    if (роль !== "лимит" && роль !== "стоп") continue;
+    const цена = ценаОрдера(о);
+    if (цена > 0) return цена;
+  }
+  return запас > 0 ? запас : 0;
+}
+
+function pctОтВхода(база: number, цель: number): string {
+  if (!(база > 0) || !(цель > 0)) return "";
+  const pct = ((цель - база) / база) * 100;
+  const знак = pct > 0 ? "+" : "";
+  const текст = Math.abs(pct) >= 10 ? pct.toFixed(1) : Math.abs(pct) >= 1 ? pct.toFixed(2) : pct.toFixed(3);
+  return `${знак}${текст}%`;
+}
+
+function подписьTpSl(вид: "tp" | "sl", цена: number, база: number): string {
+  const имя = вид === "tp" ? "TP" : "SL";
+  const pct = pctОтВхода(база, цена);
+  return pct ? `${имя} ${форматЦены(цена)} ${pct}` : `${имя} ${форматЦены(цена)}`;
+}
+
 function живойСтатус(статус: string): boolean {
   const с = статус.toUpperCase();
   return с === "NEW" || с === "PARTIALLY_FILLED" || с === "PENDING" || с === "LIVE" || с === "";
@@ -403,7 +431,7 @@ export function Терминал({
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
   const [база12, setБаза12] = useState<number | null>(null);
   const [остатокСвечи, setОстатокСвечи] = useState(() => остатокДоСвечи(таймфрейм));
-  const памятьПлотности = useRef<{ цена: number; объём: number; подпись: string; уровень: number } | null>(null);
+  const памятьПлотности = useRef<ПамятьПлотности | null>(null);
   const плотностиRef = useRef(плотности);
   const нарисоватьПлотностиRef = useRef<((п?: { цена: number; объёмUsdt: number }[]) => void) | null>(null);
   const имя = монета.символ.replace("-USDT", "");
@@ -824,6 +852,7 @@ export function Терминал({
     if (!свечи) return;
     const нужные = new Set<string>();
     const last = ценаRef.current;
+    const база = базаВхода(позицииRef.current, ордераRef.current, last);
     const добавить = (id: string, price: number, color: string, title: string, lineStyle: number) => {
       if (!(price > 0)) return;
       нужные.add(id);
@@ -840,8 +869,8 @@ export function Терминал({
       добавить(`pos-${п.сторона}`, п.средняя, цвет, `${сторона} ${форматPnl(pnl)}`, 0);
       if (п.ликвидация > 0) добавить(`liq-${п.сторона}`, п.ликвидация, "#fb7185", `Ликвидация ${форматЦены(п.ликвидация)}`, 2);
     }
-    if (планTpRef.current > 0) добавить("plan-tp", планTpRef.current, "#86efac", `TP ${форматЦены(планTpRef.current)}`, 1);
-    if (планSlRef.current > 0) добавить("plan-sl", планSlRef.current, "#fda4af", `SL ${форматЦены(планSlRef.current)}`, 1);
+    if (планTpRef.current > 0) добавить("plan-tp", планTpRef.current, "#86efac", подписьTpSl("tp", планTpRef.current, база), 1);
+    if (планSlRef.current > 0) добавить("plan-sl", планSlRef.current, "#fda4af", подписьTpSl("sl", планSlRef.current, база), 1);
     const сторонаПозиции = позицииRef.current[0]?.сторона;
     for (const о of ордераRef.current) {
       if (тянемRef.current?.id === о.id) continue;
@@ -852,9 +881,9 @@ export function Терминал({
         const имя = роль === "стоп" ? (о.сторона === "BUY" ? "Stop Buy" : "Stop Sell") : о.сторона === "BUY" ? "Buy" : "Sell";
         добавить(`ord-${о.id}`, цена, цвет, `${имя} ${форматЦены(цена)}`, 2);
       } else if (роль === "tp") {
-        добавить(`ord-${о.id}`, цена, "#22c55e", `TP ${форматЦены(цена)}`, 2);
+        добавить(`ord-${о.id}`, цена, "#22c55e", подписьTpSl("tp", цена, база), 2);
       } else if (роль === "sl") {
-        добавить(`ord-${о.id}`, цена, "#f43f5e", `SL ${форматЦены(цена)}`, 2);
+        добавить(`ord-${о.id}`, цена, "#f43f5e", подписьTpSl("sl", цена, база), 2);
       }
     }
     for (const [id, линия] of линииRef.current) {
@@ -1139,7 +1168,7 @@ export function Терминал({
         }
       };
 
-      let текущиеПлотности: { цена: number; объёмUsdt: number }[] = [];
+      let текущиеПлотности: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[] = [];
       const нарисоватьПлотности = (плотности?: { цена: number; объёмUsdt: number }[]) => {
         if (!жив) return;
         if (плотности) текущиеПлотности = плотности;
@@ -1158,7 +1187,9 @@ export function Терминал({
         const запас = Number.isFinite(мин) && Number.isFinite(макс) ? (макс - мин) * 0.06 : 0;
         const вКадре = текущиеПлотности.filter((п) => п.цена >= мин - запас && п.цена <= макс + запас);
         const топ = (вКадре.length ? вКадре : текущиеПлотности).slice(0, 2);
-        const итог = разобратьКартину(бары, текущиеПлотности, памятьПлотности.current, найтиЛокальныеУровни(бары, 4), ценаRef.current, Boolean(плотности));
+        const объёмПоВремени = new Map(рядОбъёма.map((в) => [Number(в.time), в.value]));
+        const барыСОб = бары.map((б) => ({ ...б, volume: объёмПоВремени.get(Number(б.time)) ?? 0 }));
+        const итог = разобратьКартину(барыСОб, текущиеПлотности, памятьПлотности.current, найтиЛокальныеУровни(бары, 4), ценаRef.current, Boolean(плотности));
         if (плотности) памятьПлотности.current = итог.память;
         setКартина((было) => (было?.текст === итог.текст && было.тон === итог.тон && было.показывать === итог.показывать ? было : итог));
         if (слойПодписей) слойПодписей.replaceChildren();
@@ -1327,8 +1358,9 @@ export function Терминал({
       };
 
       const подписьРоли = (роль: "лимит" | "tp" | "sl" | "стоп", цена: number) => {
-        if (роль === "tp") return `TP ${форматЦены(цена)}`;
-        if (роль === "sl") return `SL ${форматЦены(цена)}`;
+        const база = базаВхода(позицииRef.current, ордераRef.current, ценаRef.current);
+        if (роль === "tp") return подписьTpSl("tp", цена, база);
+        if (роль === "sl") return подписьTpSl("sl", цена, база);
         if (роль === "стоп") return `Stop ${форматЦены(цена)}`;
         return `L ${форматЦены(цена)}`;
       };
@@ -1374,6 +1406,37 @@ export function Терминал({
         if (тянем.план) {
           if (тянем.роль === "tp") планTpRef.current = цена;
           else if (тянем.роль === "sl") планSlRef.current = цена;
+        }
+        // При движении входа/TP/SL сразу обновляем % на линиях защиты.
+        if (тянем.роль === "лимит" || тянем.роль === "стоп" || тянем.роль === "tp" || тянем.роль === "sl") {
+          const база =
+            тянем.роль === "лимит" || тянем.роль === "стоп"
+              ? цена
+              : базаВхода(
+                  позицииRef.current,
+                  ордераRef.current.map((о) =>
+                    о.id === тянем.id
+                      ? { ...о, цена: тянем.роль === "лимит" ? цена : о.цена, стоп: тянем.роль === "лимит" ? о.стоп : цена }
+                      : о
+                  ),
+                  ценаRef.current
+                );
+          const сторонаПоз = позицииRef.current[0]?.сторона;
+          if (планTpRef.current > 0 && !(тянем.план && тянем.роль === "tp")) {
+            линииRef.current.get("plan-tp")?.applyOptions({ title: подписьTpSl("tp", планTpRef.current, база) });
+          }
+          if (планSlRef.current > 0 && !(тянем.план && тянем.роль === "sl")) {
+            линииRef.current.get("plan-sl")?.applyOptions({ title: подписьTpSl("sl", планSlRef.current, база) });
+          }
+          for (const о of ордераRef.current) {
+            if (о.id === тянем.id) continue;
+            const роль = рольОрдера(о, сторонаПоз);
+            if (роль !== "tp" && роль !== "sl") continue;
+            линииRef.current.get(`ord-${о.id}`)?.applyOptions({ title: подписьTpSl(роль, ценаОрдера(о), база) });
+          }
+          if (тянем.план && (тянем.роль === "tp" || тянем.роль === "sl")) {
+            линия?.applyOptions({ title: подписьTpSl(тянем.роль, цена, база) });
+          }
         }
       };
       const наUp = (e: PointerEvent) => {

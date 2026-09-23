@@ -11,8 +11,9 @@ export async function GET(запрос: NextRequest) {
     .split(",")
     .map((с) => с.trim().toUpperCase())
     .filter((с) => СИМВОЛ.test(с));
+  const срочно = запрос.nextUrl.searchParams.get("срочно") === "1";
   try {
-    const сделки = await историяСделок(режим, символы);
+    const сделки = await историяСделок(режим, символы, срочно);
     return NextResponse.json({ сделки });
   } catch (ошибка) {
     const сообщение = ошибка instanceof Error ? ошибка.message : "Нет истории";

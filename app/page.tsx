@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Терминал, type СобытиеСчёта, type ОрдерТерминала, type ПозицияТерминала, рольОрдера, ценаОрдера } from "./terminal";
-import { разобратьКартину, type КартинаПробоя } from "./картина";
+import { разобратьКартину, type КартинаПробоя, type ПамятьПлотности } from "./картина";
 import { плотностиИзГлубины, type ПлотностьСтакана } from "@/библиотека/стакан";
 
 type Режим = "demo" | "live";
@@ -414,7 +414,7 @@ function История({ сделки, грузим, ошибка }: { сдел
               свернуть
             </button>
           </div>
-          {грузим ? <div className="история-пусто">загрузка…</div> : null}
+          {грузим && !сделки.length ? <div className="история-пусто">загрузка…</div> : null}
           {ошибка ? <div className="история-ошибка">{ошибка}</div> : null}
           {!грузим && !сделки.length && !ошибка ? <div className="история-пусто">нет сделок за неделю</div> : null}
           {сделки.length ? (
@@ -567,7 +567,7 @@ function Карточка({
   const ордераКарточкиRef = useRef(ордера);
   const плотностиКарточкиRef = useRef(плотности);
   const нарисоватьПлотностиRef = useRef<((п?: { цена: number; объёмUsdt: number }[]) => void) | null>(null);
-  const памятьПлотности = useRef<{ цена: number; объём: number; подпись: string; уровень: number } | null>(null);
+  const памятьПлотности = useRef<ПамятьПлотности | null>(null);
   const ценаКартины = useRef(монета.цена);
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
   const [база12, setБаза12] = useState<number | null>(null);
@@ -822,7 +822,7 @@ function Карточка({
         }
       };
 
-      let текущиеПлотности: { цена: number; объёмUsdt: number }[] = [];
+      let текущиеПлотности: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[] = [];
       const нарисоватьПлотности = (плотности?: { цена: number; объёмUsdt: number }[]) => {
         if (!жив) return;
         if (плотности) текущиеПлотности = плотности;
@@ -841,7 +841,9 @@ function Карточка({
         const запас = Number.isFinite(мин) && Number.isFinite(макс) ? (макс - мин) * 0.06 : 0;
         const вКадре = текущиеПлотности.filter((п) => п.цена >= мин - запас && п.цена <= макс + запас);
         const топ = (вКадре.length ? вКадре : текущиеПлотности).slice(0, 2);
-        const итог = разобратьКартину(бары, текущиеПлотности, памятьПлотности.current, найтиЛокальныеУровни(бары, 4), ценаКартины.current, Boolean(плотности));
+        const объёмПоВремени = new Map(рядОбъёма.map((в) => [Number(в.time), в.value]));
+        const барыСОб = бары.map((б) => ({ ...б, volume: объёмПоВремени.get(Number(б.time)) ?? 0 }));
+        const итог = разобратьКартину(барыСОб, текущиеПлотности, памятьПлотности.current, найтиЛокальныеУровни(бары, 4), ценаКартины.current, Boolean(плотности));
         if (плотности) памятьПлотности.current = итог.память;
         setКартина((было) => (было?.текст === итог.текст && было.тон === итог.тон && было.показывать === итог.показывать ? было : итог));
         if (слойПодписей) слойПодписей.replaceChildren();
@@ -1092,6 +1094,7 @@ export default function Страница() {
   const счётДебаунс = useRef(0);
   const историяТаймеры = useRef<number[]>([]);
   const историяЗапрос = useRef(0);
+  const сделкиЕстьRef = useRef(false);
 
   useEffect(() => {
     тфRef.current = тф;
@@ -1270,23 +1273,17 @@ export default function Страница() {
     [загрузитьСчёт]
   );
 
-  const загрузитьИсторию = useCallback(async (текущийРежим: Режим, тихий = false) => {
+  const загрузитьИсторию = useCallback(async (текущийРежим: Режим, тихий = false, срочно = false) => {
     const мой = ++историяЗапрос.current;
-    if (!тихий) setИсторияГрузим(true);
+    if (!тихий && !сделкиЕстьRef.current) setИсторияГрузим(true);
     try {
-      const символы = [
-        ...new Set([
-          ...топRef.current.map((м) => м.символ),
-          ...позицииRef.current.map((п) => п.символ),
-          ...рынок.map((м) => м.символ),
-        ]),
-      ].filter(Boolean);
       const params = new URLSearchParams({ режим: текущийРежим });
-      if (символы.length) params.set("символы", символы.join(","));
+      if (срочно) params.set("срочно", "1");
       const ответ = await fetch(`/api/istoria?${params}`, { cache: "no-store" });
       const json = await ответ.json();
       if (мой !== историяЗапрос.current) return [];
       const список = ((json.сделки as СделкаИстории[]) ?? []).filter((с) => с.символ);
+      сделкиЕстьRef.current = список.length > 0;
       setСделки(список);
       setИсторияОшибка(json.ошибка && !список.length ? String(json.ошибка) : "");
       return список;
@@ -1296,9 +1293,9 @@ export default function Страница() {
       }
       return [];
     } finally {
-      if (мой === историяЗапрос.current && !тихий) setИсторияГрузим(false);
+      if (мой === историяЗапрос.current) setИсторияГрузим(false);
     }
-  }, [рынок]);
+  }, []);
 
   const обновитьПослеСделки = useCallback(
     (текущийРежим: Режим) => {
@@ -1306,10 +1303,10 @@ export default function Страница() {
       void загрузитьБаланс(текущийРежим);
       for (const id of историяТаймеры.current) window.clearTimeout(id);
       историяТаймеры.current = [];
-      const попытки = [0, 1200, 3500, 7000];
+      const попытки = [400, 2500];
       for (const задержка of попытки) {
         const id = window.setTimeout(() => {
-          void загрузитьИсторию(текущийРежим, true);
+          void загрузитьИсторию(текущийРежим, true, true);
         }, задержка);
         историяТаймеры.current.push(id);
       }
@@ -1336,8 +1333,6 @@ export default function Страница() {
     if (Object.keys(тф).length) window.localStorage.setItem("таймфреймы", JSON.stringify(тф));
   }, [режим, тф]);
 
-  const символыРынка = рынок.map((м) => м.символ).join(",");
-  const символыПозиций = позиции.map((п) => п.символ).join(",");
   useEffect(() => {
     void загрузитьИсторию(режим, false);
     const таймер = window.setInterval(() => void загрузитьИсторию(режим, true), 5 * 60_000);
@@ -1346,7 +1341,9 @@ export default function Страница() {
       for (const id of историяТаймеры.current) window.clearTimeout(id);
       историяТаймеры.current = [];
     };
-  }, [режим, символыРынка, символыПозиций, загрузитьИсторию]);
+    // только смена режима — не на каждый тик рынка
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [режим]);
 
   useEffect(() => {
     try {
@@ -1643,7 +1640,8 @@ export default function Страница() {
     };
   }, [режим]);
 
-  const pnlИстории = сделки.length || !историяГрузим ? сделки.reduce((сумма, с) => сумма + чистыйPnl(с), 0) : null;
+  const pnlИстории = сделки.reduce((сумма, с) => сумма + чистыйPnl(с), 0);
+  const pnlПоказать = историяГрузим && !сделки.length ? null : pnlИстории;
 
   return (
     <main className="страница">
@@ -1667,8 +1665,8 @@ export default function Страница() {
             <span className="шапка-черта" aria-hidden="true" />
             <span>
               <em>PnL</em>{" "}
-              <b className={pnlИстории == null ? "" : pnlИстории >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                {pnlИстории == null ? "—" : форматPnl(pnlИстории)}
+              <b className={pnlПоказать == null ? "" : pnlПоказать >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                {pnlПоказать == null ? "—" : форматPnl(pnlПоказать)}
               </b>
             </span>
           </div>

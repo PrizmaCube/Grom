@@ -266,8 +266,11 @@ button { font: inherit; }
   margin-top: 2px;
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  line-height: 1.25;
   font-size: 11px;
   font-weight: 400;
   font-synthesis: none;
@@ -275,7 +278,10 @@ button { font: inherit; }
   text-shadow: none;
   letter-spacing: 0;
 }
-.терминал-шапка .картина { margin-top: 0; }
+.терминал-шапка .картина {
+  margin-top: 0;
+  -webkit-line-clamp: 3;
+}
 .картина-ряд { flex: 1 0 100%; }
 .картина-тихо { color: #64748b; }
 .картина-подход { color: #fcd34d; }
@@ -571,6 +577,8 @@ button { font: inherit; }
   min-height: 18px;
   padding: 0 2px;
   line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .терминал-поле {
   display: flex;
