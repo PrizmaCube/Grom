@@ -78,6 +78,21 @@ const ПОРОГ_PX = 22;
 type ШагКликов = "вход" | "tp" | "sl";
 const ПОДПИСЬ_ШАГА: Record<ШагКликов, string> = { вход: "лимитка", tp: "tp", sl: "sl" };
 
+function остатокДоСвечи(тф: Таймфрейм, сейчас = Date.now()): number {
+  const шаг = ШАГ_МС[тф];
+  return шаг - (сейчас % шаг);
+}
+
+function форматТаймераСвечи(мс: number): string {
+  const сек = Math.max(0, Math.ceil(мс / 1000));
+  const ч = Math.floor(сек / 3600);
+  const м = Math.floor((сек % 3600) / 60);
+  const с = сек % 60;
+  const п = (n: number) => String(n).padStart(2, "0");
+  if (ч > 0) return `${ч}:${п(м)}:${п(с)}`;
+  return `${м}:${п(с)}`;
+}
+
 function форматПлотности(значение: number): string {
   if (!Number.isFinite(значение) || значение <= 0) return "—";
   const абс = Math.abs(значение);
@@ -387,6 +402,7 @@ export function Терминал({
   const [занято, setЗанято] = useState(false);
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
   const [база12, setБаза12] = useState<number | null>(null);
+  const [остатокСвечи, setОстатокСвечи] = useState(() => остатокДоСвечи(таймфрейм));
   const памятьПлотности = useRef<{ цена: number; объём: number; подпись: string; уровень: number } | null>(null);
   const плотностиRef = useRef(плотности);
   const нарисоватьПлотностиRef = useRef<((п?: { цена: number; объёмUsdt: number }[]) => void) | null>(null);
@@ -442,6 +458,13 @@ export function Терминал({
   useEffect(() => {
     window.localStorage.setItem("торг-объем", String(объем));
   }, [объем]);
+
+  useEffect(() => {
+    const тик = () => setОстатокСвечи(остатокДоСвечи(таймфрейм));
+    тик();
+    const id = window.setInterval(тик, 250);
+    return () => window.clearInterval(id);
+  }, [таймфрейм]);
 
   useEffect(() => {
     if (!событиеСчёта) return;
@@ -1502,6 +1525,13 @@ export function Терминал({
                 </button>
               ))}
             </div>
+            <span
+              className="терминал-таймер"
+              data-urgent={остатокСвечи <= 10_000 ? "true" : "false"}
+              title="до закрытия свечи"
+            >
+              {форматТаймераСвечи(остатокСвечи)}
+            </span>
             <div className="терминал-сторона" role="group" aria-label="сторона позиции">
               <button
                 type="button"

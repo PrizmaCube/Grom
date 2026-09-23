@@ -1090,6 +1090,8 @@ export default function Страница() {
   const счётНомер = useRef(0);
   const счётЗапрос = useRef(0);
   const счётДебаунс = useRef(0);
+  const историяТаймеры = useRef<number[]>([]);
+  const историяЗапрос = useRef(0);
 
   useEffect(() => {
     тфRef.current = тф;
@@ -1268,6 +1270,53 @@ export default function Страница() {
     [загрузитьСчёт]
   );
 
+  const загрузитьИсторию = useCallback(async (текущийРежим: Режим, тихий = false) => {
+    const мой = ++историяЗапрос.current;
+    if (!тихий) setИсторияГрузим(true);
+    try {
+      const символы = [
+        ...new Set([
+          ...топRef.current.map((м) => м.символ),
+          ...позицииRef.current.map((п) => п.символ),
+          ...рынок.map((м) => м.символ),
+        ]),
+      ].filter(Boolean);
+      const params = new URLSearchParams({ режим: текущийРежим });
+      if (символы.length) params.set("символы", символы.join(","));
+      const ответ = await fetch(`/api/istoria?${params}`, { cache: "no-store" });
+      const json = await ответ.json();
+      if (мой !== историяЗапрос.current) return [];
+      const список = ((json.сделки as СделкаИстории[]) ?? []).filter((с) => с.символ);
+      setСделки(список);
+      setИсторияОшибка(json.ошибка && !список.length ? String(json.ошибка) : "");
+      return список;
+    } catch (ошибка) {
+      if (мой === историяЗапрос.current && !тихий) {
+        setИсторияОшибка(ошибка instanceof Error ? ошибка.message : "Нет истории");
+      }
+      return [];
+    } finally {
+      if (мой === историяЗапрос.current && !тихий) setИсторияГрузим(false);
+    }
+  }, [рынок]);
+
+  const обновитьПослеСделки = useCallback(
+    (текущийРежим: Режим) => {
+      void загрузитьСчёт(текущийРежим);
+      void загрузитьБаланс(текущийРежим);
+      for (const id of историяТаймеры.current) window.clearTimeout(id);
+      историяТаймеры.current = [];
+      const попытки = [0, 1200, 3500, 7000];
+      for (const задержка of попытки) {
+        const id = window.setTimeout(() => {
+          void загрузитьИсторию(текущийРежим, true);
+        }, задержка);
+        историяТаймеры.current.push(id);
+      }
+    },
+    [загрузитьСчёт, загрузитьБаланс, загрузитьИсторию]
+  );
+
   useEffect(() => {
     const сохранённый = window.localStorage.getItem("режим-биржи");
     if (сохранённый === "live" || сохранённый === "demo") setРежим(сохранённый);
@@ -1290,32 +1339,14 @@ export default function Страница() {
   const символыРынка = рынок.map((м) => м.символ).join(",");
   const символыПозиций = позиции.map((п) => п.символ).join(",");
   useEffect(() => {
-    let жив = true;
-    const загрузить = async () => {
-      setИсторияГрузим(true);
-      try {
-        const символы = [...new Set([...символыРынка.split(","), ...символыПозиций.split(",")].filter(Boolean))];
-        const params = new URLSearchParams({ режим });
-        if (символы.length) params.set("символы", символы.join(","));
-        const ответ = await fetch(`/api/istoria?${params}`, { cache: "no-store" });
-        const json = await ответ.json();
-        if (!жив) return;
-        const список = ((json.сделки as СделкаИстории[]) ?? []).filter((с) => с.символ);
-        setСделки(список);
-        setИсторияОшибка(json.ошибка && !список.length ? String(json.ошибка) : "");
-      } catch (ошибка) {
-        if (жив) setИсторияОшибка(ошибка instanceof Error ? ошибка.message : "Нет истории");
-      } finally {
-        if (жив) setИсторияГрузим(false);
-      }
-    };
-    void загрузить();
-    const таймер = window.setInterval(() => void загрузить(), 5 * 60_000);
+    void загрузитьИсторию(режим, false);
+    const таймер = window.setInterval(() => void загрузитьИсторию(режим, true), 5 * 60_000);
     return () => {
-      жив = false;
       window.clearInterval(таймер);
+      for (const id of историяТаймеры.current) window.clearTimeout(id);
+      историяТаймеры.current = [];
     };
-  }, [режим, символыРынка, символыПозиций]);
+  }, [режим, символыРынка, символыПозиций, загрузитьИсторию]);
 
   useEffect(() => {
     try {
@@ -1386,6 +1417,7 @@ export default function Страница() {
               }));
             }
             if (событие.позиции?.length) {
+              const были = позицииRef.current;
               setПозиции((прошлые) => {
                 const карта = new Map(прошлые.map((п) => [ключПозиции(п), п]));
                 for (const п of событие.позиции!) {
@@ -1397,6 +1429,10 @@ export default function Страница() {
                 return след;
               });
               выложитьСетку();
+              const закрылась = событие.позиции.some(
+                (п) => !п.колво && были.some((б) => ключПозиции(б) === ключПозиции(п) && б.колво)
+              );
+              if (закрылась) обновитьПослеСделки(режим);
             }
             void запроситьСчёт(режим);
           }
@@ -1410,15 +1446,7 @@ export default function Страница() {
             });
             if (/FILL|CANCELED|CANCELLED|EXPIRED/i.test(ордер.статус)) {
               void запроситьСчёт(режим);
-              if (/FILL/i.test(ордер.статус)) {
-                void fetch(`/api/istoria?режим=${режим}`, { cache: "no-store" })
-                  .then((р) => р.json())
-                  .then((json) => {
-                    const список = ((json.сделки as СделкаИстории[]) ?? []).filter((с) => с.символ);
-                    if (список.length) setСделки(список);
-                  })
-                  .catch(() => undefined);
-              }
+              if (/FILL/i.test(ордер.статус)) обновитьПослеСделки(режим);
             }
           }
           setСобытиеСчёта(событие);
@@ -1517,7 +1545,7 @@ export default function Страница() {
     } catch {
       /* служебные сообщения */
     }
-  }, [применитьТик, слитьЦену, запроситьСчёт, режим, выложитьСетку]);
+  }, [применитьТик, слитьЦену, запроситьСчёт, обновитьПослеСделки, режим, выложитьСетку]);
 
   const разобратьRef = useRef(разобратьПакет);
   разобратьRef.current = разобратьПакет;
@@ -1694,7 +1722,7 @@ export default function Страница() {
           событиеСчёта={событиеСчёта}
           счётПозиции={позиции.filter((п) => п.символ === полный)}
           счётОрдера={ордера.filter((о) => о.символ === полный)}
-          onСчёт={() => void загрузитьСчёт(режим)}
+          onСчёт={() => обновитьПослеСделки(режим)}
           стартСвечи={стартГрафика?.символ === полный ? стартГрафика.свечи : []}
           стартОбъём={стартГрафика?.символ === полный ? стартГрафика.объём : []}
           плотности={плотности[полный] ?? []}

@@ -495,6 +495,27 @@ button { font: inherit; }
   border-radius: 9px;
   background: #101820;
 }
+.терминал-таймер {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: #121a22;
+  color: #9eb0c2;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.терминал-таймер[data-urgent="true"] {
+  color: #fb7185;
+  background: #1a1014;
+}
 .терминал-сторона {
   display: flex;
   align-items: center;
