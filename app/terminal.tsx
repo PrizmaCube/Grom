@@ -332,6 +332,7 @@ export function Терминал({
   onСчёт,
   стартСвечи = [],
   стартОбъём = [],
+  плотности = [],
 }: {
   монета: МонетаТерминала;
   режим: Режим;
@@ -345,6 +346,7 @@ export function Терминал({
   onСчёт?: () => void;
   стартСвечи?: { time: number; open: number; high: number; low: number; close: number }[];
   стартОбъём?: { time: number; value: number; color?: string }[];
+  плотности?: { цена: number; объёмUsdt: number }[];
 }) {
   const холст = useRef<HTMLDivElement>(null);
   const chartRef = useRef<import("lightweight-charts").IChartApi | null>(null);
@@ -378,6 +380,8 @@ export function Терминал({
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
   const [база12, setБаза12] = useState<number | null>(null);
   const памятьПлотности = useRef<{ цена: number; объём: number; подпись: string; уровень: number } | null>(null);
+  const плотностиRef = useRef(плотности);
+  const нарисоватьПлотностиRef = useRef<((п?: { цена: number; объёмUsdt: number }[]) => void) | null>(null);
   const имя = монета.символ.replace("-USDT", "");
   const изм12 = база12 && монета.цена > 0 ? ((монета.цена - база12) / база12) * 100 : null;
   const позиция = позиции[0] ?? null;
@@ -388,6 +392,7 @@ export function Терминал({
   объемRef.current = объем;
   плечоRef.current = плечо;
   входRef.current = вход;
+  плотностиRef.current = плотности;
   ценаRef.current = монета.цена;
 
   const ключСерии = `${монета.символ}#т`;
@@ -768,11 +773,14 @@ export function Терминал({
   }, [ордера, позиции, монета.цена, нарисоватьЛинии]);
 
   useEffect(() => {
+    нарисоватьПлотностиRef.current?.(плотности);
+  }, [плотности]);
+
+  useEffect(() => {
     if (!холст.current) return;
     let жив = true;
     setБаза12(null);
     let таймерВида = 0;
-    let таймерПлотностей = 0;
     let слойПодписей: HTMLDivElement | null = null;
     let снятьМасштаб: (() => void) | null = null;
     let снятьСлушатели: (() => void) | null = null;
@@ -1040,17 +1048,11 @@ export function Терминал({
         }
       };
 
-      const обновитьПлотности = async () => {
+      const обновитьПлотности = () => {
         if (!жив) return;
-        try {
-          const ответ = await fetch(`/api/stakan?символ=${символ}`, { cache: "no-store" });
-          const json = await ответ.json();
-          if (!жив || json.ошибка) return;
-          нарисоватьПлотности((json.плотности as { цена: number; объёмUsdt: number }[]) ?? []);
-        } catch {
-          /* ignore */
-        }
+        нарисоватьПлотности(плотностиRef.current);
       };
+      нарисоватьПлотностиRef.current = нарисоватьПлотности;
 
       const догрузитьИсторию = async () => {
         if (!жив || грузимИсторию || !естьЕщё || рядСвечей.length === 0) return;
@@ -1149,8 +1151,7 @@ export function Терминал({
         : null;
       onСерия(символ, свечи, объём, бар, ключСерии);
       нарисоватьЛинииRef.current();
-      void обновитьПлотности();
-      таймерПлотностей = window.setInterval(() => void обновитьПлотности(), 4000);
+      обновитьПлотности();
 
       const найтиОрдерУ = (y: number) => {
         let лучший: { ордер: ОрдерТерминала; роль: "лимит" | "tp" | "sl" | "стоп"; dist: number } | null = null;
@@ -1252,10 +1253,10 @@ export function Терминал({
     })();
     return () => {
       жив = false;
+      нарисоватьПлотностиRef.current = null;
       снятьСлушатели?.();
       снятьМасштаб?.();
       window.clearTimeout(таймерВида);
-      window.clearInterval(таймерПлотностей);
       слойПодписей?.remove();
       for (const линия of линииRef.current.values()) {
         try {

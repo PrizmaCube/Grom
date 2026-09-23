@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Терминал, type СобытиеСчёта, type ОрдерТерминала, type ПозицияТерминала, рольОрдера, ценаОрдера } from "./terminal";
 import { разобратьКартину, type КартинаПробоя } from "./картина";
+import { плотностиИзГлубины, type ПлотностьСтакана } from "@/библиотека/стакан";
 
 type Режим = "demo" | "live";
 type Таймфрейм = "1m" | "5m" | "15m" | "1h";
@@ -543,6 +544,7 @@ function Карточка({
   таймфрейм,
   позиция,
   ордера = [],
+  плотности = [],
   onТаймфрейм,
   onСерия,
   onПолный,
@@ -552,6 +554,7 @@ function Карточка({
   таймфрейм: Таймфрейм;
   позиция?: ПозицияТерминала | null;
   ордера?: ОрдерТерминала[];
+  плотности?: ПлотностьСтакана[];
   onТаймфрейм: (тф: Таймфрейм) => void;
   onСерия: (символ: string, свечи: СерияСвечей | null, объём: СерияОбъёма | null, бар: ЖивойБар | null, ключ?: string) => void;
   onПолный: () => void;
@@ -562,12 +565,15 @@ function Карточка({
   const линииКарточкиRef = useRef(new Map<string, ЛинияЦены>());
   const позицияRef = useRef(позиция ?? null);
   const ордераКарточкиRef = useRef(ордера);
+  const плотностиКарточкиRef = useRef(плотности);
+  const нарисоватьПлотностиRef = useRef<((п?: { цена: number; объёмUsdt: number }[]) => void) | null>(null);
   const памятьПлотности = useRef<{ цена: number; объём: number; подпись: string; уровень: number } | null>(null);
   const ценаКартины = useRef(монета.цена);
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
   const [база12, setБаза12] = useState<number | null>(null);
   позицияRef.current = позиция ?? null;
   ордераКарточкиRef.current = ордера;
+  плотностиКарточкиRef.current = плотности;
   ценаКартины.current = монета.цена;
   const имя = монета.символ.replace("-USDT", "");
   const изм12 = база12 && монета.цена > 0 ? ((монета.цена - база12) / база12) * 100 : null;
@@ -628,11 +634,14 @@ function Карточка({
   }, [нарисоватьСделку, позиция, ордера]);
 
   useEffect(() => {
+    нарисоватьПлотностиRef.current?.(плотности);
+  }, [плотности]);
+
+  useEffect(() => {
     if (!холст.current) return;
     let жив = true;
     setБаза12(null);
     let таймерВида = 0;
-    let таймерПлотностей = 0;
     let слойПодписей: HTMLDivElement | null = null;
     void (async () => {
       const { CandlestickSeries, ColorType, HistogramSeries, LastPriceAnimationMode, LineSeries, createChart } = await import("lightweight-charts");
@@ -867,17 +876,11 @@ function Карточка({
           слойПодписей.appendChild(подпись);
         }
       };
+      нарисоватьПлотностиRef.current = нарисоватьПлотности;
 
-      const обновитьПлотности = async () => {
+      const обновитьПлотности = () => {
         if (!жив) return;
-        try {
-          const ответ = await fetch(`/api/stakan?символ=${монета.символ}`, { cache: "no-store" });
-          const json = await ответ.json();
-          if (!жив || json.ошибка) return;
-          нарисоватьПлотности((json.плотности as { цена: number; объёмUsdt: number }[]) ?? []);
-        } catch (ошибка) {
-          console.error("[график] стакан:", ошибка);
-        }
+        нарисоватьПлотности(плотностиКарточкиRef.current);
       };
 
       const догрузитьИсторию = async () => {
@@ -910,7 +913,6 @@ function Карточка({
               to: было.to + старше.length,
             });
           }
-          console.log(`[график] история ${монета.символ} +${старше.length}`);
         } catch (ошибка) {
           console.error("[график] история:", ошибка);
         } finally {
@@ -982,13 +984,13 @@ function Карточка({
           }
         : null;
       onСерия(монета.символ, свечи, объём, бар);
-      void обновитьПлотности();
-      таймерПлотностей = window.setInterval(() => void обновитьПлотности(), 4000);
+      обновитьПлотности();
+      // стакан идёт по WS с родителя; REST больше не крутим
     })();
     return () => {
       жив = false;
+      нарисоватьПлотностиRef.current = null;
       window.clearTimeout(таймерВида);
-      window.clearInterval(таймерПлотностей);
       слойПодписей?.remove();
       слойПодписей = null;
       try {
@@ -1075,6 +1077,7 @@ export default function Страница() {
   const [событиеСчёта, setСобытиеСчёта] = useState<СобытиеСчёта | null>(null);
   const [позиции, setПозиции] = useState<ПозицияТерминала[]>([]);
   const [ордера, setОрдера] = useState<ОрдерТерминала[]>([]);
+  const [плотности, setПлотности] = useState<Record<string, ПлотностьСтакана[]>>({});
   const тфRef = useRef(тф);
   const топRef = useRef<Монета[]>([]);
   const позицииRef = useRef<ПозицияТерминала[]>([]);
@@ -1214,7 +1217,6 @@ export default function Страница() {
         }
         return изменился ? следующий : прошлый;
       });
-      console.log("[фронт] топ-9", монеты.map((м) => м.символ).join(", "));
     } catch (ошибка) {
       console.error("[фронт] рынок:", ошибка);
     }
@@ -1252,7 +1254,6 @@ export default function Страница() {
       ордераRef.current = орд;
       выложитьСетку(топRef.current, поз);
       window.localStorage.setItem(ключСчёта(текущийРежим), JSON.stringify({ позиции: поз, ордера: орд, время: Date.now() }));
-      console.log("[счёт] синхрон", поз.map((п) => п.символ).join(",") || "пусто");
     } catch (ошибка) {
       if (мой !== счётЗапрос.current) return;
       console.error("[фронт] счёт:", ошибка);
@@ -1309,7 +1310,7 @@ export default function Страница() {
       }
     };
     void загрузить();
-    const таймер = window.setInterval(() => void загрузить(), 30_000);
+    const таймер = window.setInterval(() => void загрузить(), 5 * 60_000);
     return () => {
       жив = false;
       window.clearInterval(таймер);
@@ -1337,9 +1338,9 @@ export default function Страница() {
     void загрузитьРынок(режим);
     void загрузитьБаланс(режим);
     void загрузитьСчёт(режим);
+    // Счёт/баланс живут на listenKey WS; редкий REST только страховка.
     const рынокТаймер = window.setInterval(() => void загрузитьРынок(режим), 5 * 60 * 1000);
-    const балансТаймер = window.setInterval(() => void загрузитьБаланс(режим), 20_000);
-    const счётТаймер = window.setInterval(() => void загрузитьСчёт(режим), 4000);
+    const счётТаймер = window.setInterval(() => void загрузитьСчёт(режим), 2 * 60_000);
     const наЯвь = () => {
       if (!document.hidden) void загрузитьСчёт(режим);
     };
@@ -1347,7 +1348,6 @@ export default function Страница() {
     document.addEventListener("visibilitychange", наЯвь);
     return () => {
       window.clearInterval(рынокТаймер);
-      window.clearInterval(балансТаймер);
       window.clearInterval(счётТаймер);
       window.clearTimeout(счётДебаунс.current);
       window.removeEventListener("focus", наЯвь);
@@ -1404,7 +1404,18 @@ export default function Страница() {
               ордераRef.current = след;
               return след;
             });
-            if (/FILL|CANCELED|CANCELLED|EXPIRED/i.test(ордер.статус)) void запроситьСчёт(режим);
+            if (/FILL|CANCELED|CANCELLED|EXPIRED/i.test(ордер.статус)) {
+              void запроситьСчёт(режим);
+              if (/FILL/i.test(ордер.статус)) {
+                void fetch(`/api/istoria?режим=${режим}`, { cache: "no-store" })
+                  .then((р) => р.json())
+                  .then((json) => {
+                    const список = ((json.сделки as СделкаИстории[]) ?? []).filter((с) => с.символ);
+                    if (список.length) setСделки(список);
+                  })
+                  .catch(() => undefined);
+              }
+            }
           }
           setСобытиеСчёта(событие);
           return;
@@ -1483,6 +1494,19 @@ export default function Страница() {
           серииОбъёма.current[`${пара}#т`]?.update(столбик);
           слитьЦену(пара, бар.close);
         }
+      } else if (/@depth\d+@/.test(тип)) {
+        const пара = тип.split("@")[0];
+        const данные = какОбъект(сырые);
+        const список = плотностиИзГлубины(данные.bids ?? данные.Bids, данные.asks ?? данные.Asks, 12);
+        if (список.length) {
+          setПлотности((прошлый) => {
+            const было = прошлый[пара];
+            if (было && было.length === список.length && было.every((п, i) => п.цена === список[i].цена && п.объёмUsdt === список[i].объёмUsdt)) {
+              return прошлый;
+            }
+            return { ...прошлый, [пара]: список };
+          });
+        }
       }
     } catch {
       /* служебные сообщения */
@@ -1498,8 +1522,13 @@ export default function Страница() {
   useEffect(() => {
     if (!символы) return;
     const список = символы.split(",");
-    const каналы = [...список.map((с) => `${с}@trade`), ...список.map((с) => `${с}@ticker`), ...каналыТф.split(",")];
-    console.log("[поток] подписка тиков", каналы.length);
+    // trade+ticker+kline+depth100: максимум 36 каналов при 9 монетах (лимит 40).
+    const каналы = [
+      ...список.map((с) => `${с}@trade`),
+      ...список.map((с) => `${с}@ticker`),
+      ...каналыТф.split(",").filter(Boolean),
+      ...список.map((с) => `${с}@depth100@500ms`),
+    ];
     const поток = new EventSource(`/api/potok?каналы=${encodeURIComponent(каналы.join(","))}`);
     поток.onopen = () => setПоток(true);
     поток.onmessage = (событие) => разобратьRef.current(событие.data);
@@ -1611,6 +1640,7 @@ export default function Страница() {
             таймфрейм={тф[монета.символ] ?? "5m"}
             позиция={позиции.find((п) => п.символ === монета.символ) ?? null}
             ордера={ордера.filter((о) => о.символ === монета.символ)}
+            плотности={плотности[монета.символ] ?? []}
             onТаймфрейм={(значение) => setТф((прошлый) => ({ ...прошлый, [монета.символ]: значение }))}
             onСерия={запомнитьСерию}
             onПолный={() => {
@@ -1640,6 +1670,7 @@ export default function Страница() {
           onСчёт={() => void загрузитьСчёт(режим)}
           стартСвечи={стартГрафика?.символ === полный ? стартГрафика.свечи : []}
           стартОбъём={стартГрафика?.символ === полный ? стартГрафика.объём : []}
+          плотности={плотности[полный] ?? []}
         />
       ) : null}
     </main>

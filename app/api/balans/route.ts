@@ -12,7 +12,6 @@ export async function GET(запрос: NextRequest) {
   const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
   try {
     const данные = await получитьБаланс(режим);
-    console.log(`[апи/баланс] ${режим} эквити=${данные.эквити} USDT`);
     return NextResponse.json(данные);
   } catch (ошибка) {
     const сообщение = ошибка instanceof Error ? ошибка.message : "Ошибка баланса";

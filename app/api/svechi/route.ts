@@ -19,7 +19,6 @@ export async function GET(запрос: NextRequest) {
   try {
     const свечи = await получитьСвечи(режим, символ, таймфрейм, лимит, до || undefined, срочно);
     const обрезанные = до ? свечи.filter((с) => с.время < до) : свечи;
-    console.log(`[апи/свечи] ${символ} ${таймфрейм} свечей=${обрезанные.length}`);
     return NextResponse.json({
       символ,
       таймфрейм,

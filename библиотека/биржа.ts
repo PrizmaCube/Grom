@@ -2,6 +2,9 @@ import crypto from "crypto";
 import fs from "fs";
 import net from "net";
 import path from "path";
+import { плотностиИзГлубины, type ПлотностьСтакана } from "./стакан";
+
+export type { ПлотностьСтакана };
 
 export type Режим = "demo" | "live";
 
@@ -157,7 +160,6 @@ export async function запросБиржи(
   for (const база of базы) {
     try {
       const url = метод === "GET" || метод === "DELETE" ? `${база}${путь}?${подписано}` : `${база}${путь}`;
-      console.log(`[биржа] ${метод} ${путь} режим=${режим} база=${база}`);
       const ответ = await fetch(url, {
         method: метод,
         headers: {
@@ -179,10 +181,9 @@ export async function запросБиржи(
       if (json.listenKey) return json;
       if (typeof json.code === "number" && json.code !== 0) {
         const сообщение = String(json.msg ?? "ошибка");
-        if (json.code === 100410 && попытка < 2) {
+        if (json.code === 100410 && попытка < 1 && !/positionHistory|allFillOrders|income/i.test(путь)) {
           const метка = сообщение.match(/(\d{13})/);
-          const ждать = метка ? Math.min(Math.max(Number(метка[1]) - Date.now() + 400, 1200), 20000) : 3000;
-          console.warn(`[биржа] лимит 100410, жду ${ждать}мс и повторяю ${путь}`);
+          const ждать = метка ? Math.min(Math.max(Number(метка[1]) - Date.now() + 400, 1200), 8000) : 2500;
           await new Promise((r) => setTimeout(r, ждать));
           return запросБиржи(режим, метод, путь, параметры, запаснойРежим, попытка + 1);
         }
@@ -440,44 +441,9 @@ export function пингБиржи(режим: Режим): Promise<number> {
   });
 }
 
-export type ПлотностьСтакана = { цена: number; объёмUsdt: number; сторона: "bid" | "ask" };
-
-type УровеньСтакана = { цена: number; объём: number; usdt: number; сторона: "bid" | "ask" };
-
-function разобратьУровниСтакана(ряд: unknown, сторона: "bid" | "ask", лимит = 200): УровеньСтакана[] {
-  if (!Array.isArray(ряд)) return [];
-  const уровни: УровеньСтакана[] = [];
-  for (const сырой of ряд.slice(0, лимит)) {
-    const цена = Array.isArray(сырой) ? число(сырой[0]) : число((сырой as { price?: unknown }).price);
-    const объём = Array.isArray(сырой) ? число(сырой[1]) : число((сырой as { qty?: unknown; size?: unknown }).qty ?? (сырой as { size?: unknown }).size);
-    if (!(цена > 0) || !(объём > 0)) continue;
-    уровни.push({ цена, объём, usdt: цена * объём, сторона });
-  }
-  return уровни;
-}
-
-function слитьПлотности(уровни: УровеньСтакана[], mid: number): ПлотностьСтакана[] {
-  if (!уровни.length || !(mid > 0)) return [];
-  const допуск = mid * (mid >= 100 ? 0.0004 : mid >= 1 ? 0.0009 : 0.0025);
-  const отсортированные = [...уровни].sort((а, б) => а.цена - б.цена);
-  const кластеры: { цена: number; usdt: number; ядро: number; сторона: "bid" | "ask" }[] = [];
-  for (const у of отсортированные) {
-    const последний = кластеры[кластеры.length - 1];
-    if (последний && Math.abs(у.цена - последний.цена) <= допуск) {
-      последний.usdt += у.usdt;
-      if (у.usdt > последний.ядро) {
-        последний.цена = у.цена;
-        последний.ядро = у.usdt;
-      }
-    } else {
-      кластеры.push({ цена: у.цена, usdt: у.usdt, ядро: у.usdt, сторона: у.сторона });
-    }
-  }
-  return кластеры.map((к) => ({ цена: к.цена, объёмUsdt: к.usdt, сторона: к.сторона }));
-}
-
 let занятоСтакана = 0;
 const очередьСтакана: Array<() => void> = [];
+const кэшПлотностей = new Map<string, { время: number; плотности: ПлотностьСтакана[] }>();
 
 async function сОграничениемСтакана<T>(работа: () => Promise<T>): Promise<T> {
   if (занятоСтакана >= 3) {
@@ -492,8 +458,6 @@ async function сОграничениемСтакана<T>(работа: () => P
   }
 }
 
-const кэшПлотностей = new Map<string, { время: number; плотности: ПлотностьСтакана[] }>();
-
 export async function получитьПлотностиСтакана(символ: string, лимит = 12): Promise<ПлотностьСтакана[]> {
   const ключ = символ.toUpperCase();
   const сейчас = Date.now();
@@ -505,19 +469,7 @@ export async function получитьПлотностиСтакана(симв�
     if (повтор && Date.now() - повтор.время < 1600) return повтор.плотности.slice(0, лимит);
 
     const данные = (await запросПубличный("/openApi/swap/v2/quote/depth", { symbol: ключ, limit: 500 })) as Record<string, unknown>;
-    const биды = разобратьУровниСтакана(данные.bids ?? данные.Bids, "bid", 200);
-    const аски = разобратьУровниСтакана(данные.asks ?? данные.Asks, "ask", 200);
-    const лучшийБид = биды[0]?.цена ?? 0;
-    const лучшийАск = аски[0]?.цена ?? 0;
-    const mid = лучшийБид > 0 && лучшийАск > 0 ? (лучшийБид + лучшийАск) / 2 : лучшийБид || лучшийАск;
-    const все = [...слитьПлотности(биды, mid), ...слитьПлотности(аски, mid)].sort((а, б) => б.объёмUsdt - а.объёмUsdt);
-    const выбранные: ПлотностьСтакана[] = [];
-    const минРазнос = mid * 0.0015;
-    for (const п of все) {
-      if (выбранные.length >= лимит) break;
-      if (выбранные.some((у) => Math.abs(у.цена - п.цена) < минРазнос)) continue;
-      выбранные.push(п);
-    }
+    const выбранные = плотностиИзГлубины(данные.bids ?? данные.Bids, данные.asks ?? данные.Asks, лимит);
     кэшПлотностей.set(ключ, { время: Date.now(), плотности: выбранные });
     return выбранные.slice(0, лимит);
   });
@@ -527,13 +479,11 @@ export async function получитьКлючПотока(режим: Режи�
   const данные = (await запросБиржи(режим, "POST", "/openApi/user/auth/userDataStream")) as Record<string, unknown>;
   const listenKey = String(данные.listenKey ?? (данные.data as { listenKey?: string } | undefined)?.listenKey ?? "");
   if (!listenKey) throw new Error("Биржа не выдала listenKey");
-  console.log(`[поток] получен listenKey для режима ${режим}`);
   return { listenKey, ws: `${адресПотока(режим)}?listenKey=${listenKey}` };
 }
 
 export async function продлитьКлючПотока(режим: Режим, listenKey: string): Promise<void> {
   await запросБиржи(режим, "PUT", "/openApi/user/auth/userDataStream", { listenKey });
-  console.log(`[поток] listenKey продлён`);
 }
 
 export type ОрдерБиржи = {
@@ -704,7 +654,7 @@ export async function снимокСчёта(режим: Режим, запас�
   ]);
   const ордераСырые = ордераРез.status === "fulfilled" ? ордераРез.value : [];
   if (ордераРез.status === "rejected") {
-    console.warn(`[счёт] ордера:`, ордераРез.reason instanceof Error ? ордераРез.reason.message : ордераРез.reason);
+    /* listenKey подхватит; без спама */
   }
   let позиции: ПозицияБиржи[] = [];
   let позицииОк = false;
@@ -714,7 +664,7 @@ export async function снимокСчёта(режим: Режим, запас�
       .map((п) => разобратьПозицию(п))
       .filter((п): п is ПозицияБиржи => Boolean(п));
   } else {
-    console.warn(`[счёт] позиции все:`, позицииРез.reason instanceof Error ? позицииРез.reason.message : позицииРез.reason);
+    /* listenKey подхватит */
   }
   if (!позицииОк || (!позиции.length && запасныеСимволы.length)) {
     const запас = await позицииПоСимволам(режим, запасныеСимволы);
@@ -729,7 +679,6 @@ export async function снимокСчёта(режим: Режим, запас�
   const ордера = списокИз(ордераСырые)
     .map((о) => разобратьОрдер(о))
     .filter((о): о is ОрдерБиржи => Boolean(о && живойОрдер(о.статус)));
-  console.log(`[счёт] режим=${режим} позиций=${позиции.length} ордеров=${ордера.length} ${позиции.map((п) => п.символ).join(",")}`);
   return { ордера, позиции };
 }
 
@@ -976,11 +925,12 @@ function собратьКруги(исполнения: СделкаИстори
   return закрытые.sort((а, б) => б.время - а.время);
 }
 
-export async function историяСделок(режим: Режим, запасныеСимволы: string[] = []): Promise<СделкаИстории[]> {
+export async function историяСделок(режим: Режим, _запасныеСимволы: string[] = []): Promise<СделкаИстории[]> {
   const конец = Date.now();
   const начало = конец - 7 * 24 * 60 * 60 * 1000;
   const найденные: СделкаИстории[] = [];
-  const [исполнения, доход, позицииВсе] = await Promise.allSettled([
+  // Только fills + income: positionHistory на demo жрёт лимит 100410 и валит свечи/счёт.
+  const [исполнения, доход] = await Promise.allSettled([
     запросБиржи(режим, "GET", "/openApi/swap/v2/trade/allFillOrders", {
       tradingUnit: "COIN",
       startTs: начало,
@@ -992,55 +942,21 @@ export async function историяСделок(режим: Режим, зап�
       endTime: конец,
       limit: 100,
     }),
-    запросБиржи(режим, "GET", "/openApi/swap/v1/trade/positionHistory", {
-      startTs: начало,
-      endTs: конец,
-      pageIndex: 1,
-      pageSize: 50,
-    }),
   ]);
   if (исполнения.status === "fulfilled") {
     for (const с of списокИз(исполнения.value).map(разобратьИсполнение)) if (с) найденные.push(с);
-  } else {
-    console.warn("[история] исполнения:", исполнения.reason instanceof Error ? исполнения.reason.message : исполнения.reason);
   }
   if (доход.status === "fulfilled") {
     for (const с of списокИз(доход.value).map(разобратьИсполнение)) if (с) найденные.push(с);
-  } else {
-    console.warn("[история] pnl:", доход.reason instanceof Error ? доход.reason.message : доход.reason);
-  }
-  if (позицииВсе.status === "fulfilled") {
-    for (const с of списокИз(позицииВсе.value).map(разобратьИсториюПозиции)) if (с) найденные.push(с);
-  } else {
-    const символы = [...new Set([...запасныеСимволы, ...найденные.map((с) => с.символ)].filter(Boolean))].slice(0, 8);
-    const запас = await Promise.all(
-      символы.map((символ) =>
-        запросБиржи(режим, "GET", "/openApi/swap/v1/trade/positionHistory", {
-          symbol: символ,
-          startTs: начало,
-          endTs: конец,
-          pageIndex: 1,
-          pageSize: 30,
-        }).catch((ошибка) => {
-          console.warn(`[история] позиции ${символ}:`, ошибка instanceof Error ? ошибка.message : ошибка);
-          return [];
-        })
-      )
-    );
-    for (const сырые of запас) {
-      for (const с of списокИз(сырые).map(разобратьИсториюПозиции)) if (с) найденные.push(с);
-    }
   }
   const смешанные = слитьСделки(найденные);
   const исполненияТолько = смешанные.filter((с) => с.колво && (с.выход || с.вход));
   const доходы = смешанные.filter((с) => с.pnl && !с.колво);
   const круги = собратьКруги(исполненияТолько, доходы);
   const позиции = смешанные.filter((с) => с.вход && с.выход && с.колво);
-  const сделки = (круги.length ? круги : позиции.length ? позиции : смешанные)
+  return (круги.length ? круги : позиции.length ? позиции : смешанные)
     .sort((а, б) => б.время - а.время)
     .slice(0, 50);
-  console.log(`[история] режим=${режим} сделок=${сделки.length}`);
-  return сделки;
 }
 
 export async function отобратьРынок(режим: Режим): Promise<{
@@ -1050,7 +966,6 @@ export async function отобратьРынок(режим: Режим): Promis
   btc: { цена: number; изменение24ч: number };
   монеты: МонетаСкринера[];
 }> {
-  console.log(`[рынок] отбор топ-10, режим=${режим}`);
   const [тикерыСырые, премииСырые, контрактыСырые] = await Promise.all([
     запросБиржи(режим, "GET", "/openApi/swap/v2/quote/ticker", {}, "live"),
     запросБиржи(режим, "GET", "/openApi/swap/v2/quote/premiumIndex", {}, "live"),
@@ -1069,10 +984,8 @@ export async function отобратьРынок(режим: Режим): Promis
       })
       .map((к) => String(к.symbol))
   );
-  console.log(`[рынок] активных контрактов: ${активные.size}`);
 
   const тикеры = списокИз(тикерыСырые) as Тикер[];
-  console.log(`[рынок] тикеров получено: ${тикеры.length}`);
   const фандингПоСимволу = new Map<string, number>();
   for (const строка of списокИз(премииСырые)) {
     const символ = String(строка.symbol ?? "");
@@ -1174,9 +1087,6 @@ export async function отобратьРынок(режим: Режим): Promis
 
   кандидаты.sort((а, б) => б.балл - а.балл);
   const топ = кандидаты.slice(0, 9);
-  console.log(
-    `[рынок] готово топ-9: ${топ.map((м) => `${м.символ} вол=${м.волатильность.toFixed(1)} корр=${м.корреляцияBtc}`).join(" | ")}`
-  );
   return {
     режим,
     обновлено: Date.now(),
@@ -1270,6 +1180,6 @@ export function сохранитьТоп(снимок: {
   };
   fs.mkdirSync(path.dirname(ПУТЬ_ТОПА), { recursive: true });
   fs.writeFileSync(ПУТЬ_ТОПА, JSON.stringify(пакет, null, 2), "utf8");
-  console.log(`[топ-файл] сохранён ${пакет.монеты.length} монет, следующее обновление ${пакет.следующееОбновлениеЕкб} ЕКБ`);
+  console.log(`[топ] обновлён ${пакет.монеты.length} · ${пакет.следующееОбновлениеЕкб} ЕКБ`);
   return пакет;
 }

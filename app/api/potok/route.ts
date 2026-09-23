@@ -26,7 +26,9 @@ export async function GET(запрос: NextRequest) {
   const каналы = (запрос.nextUrl.searchParams.get("каналы") ?? "")
     .split(",")
     .map((к) => к.trim())
-    .filter((к) => /^[A-Z0-9-]{3,24}@(ticker|trade|bookTicker|kline_(1m|5m|15m|1h)|lastPrice|markPrice)$/.test(к))
+    .filter((к) =>
+      /^[A-Z0-9-]{3,24}@(ticker|trade|bookTicker|kline_(1m|5m|15m|1h)|lastPrice|markPrice|depth(5|10|20|50|100)@(200|500)ms|incrDepth)$/.test(к)
+    )
     .slice(0, 40);
   const listenKey = запрос.nextUrl.searchParams.get("listenKey") ?? "";
   const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
@@ -66,7 +68,6 @@ export async function GET(запрос: NextRequest) {
 
       const открыть = () => {
         if (закрыт) return;
-        console.log(`[поток] сервер открывает BingX WS ${адрес.split("?")[0]} каналов=${каналы.length}`);
         const сокет = new WebSocket(адрес);
         ws = сокет;
         сокет.binaryType = "arraybuffer";
@@ -91,16 +92,16 @@ export async function GET(запрос: NextRequest) {
           );
         });
         сокет.addEventListener("error", () => {
-          console.error("[поток] ошибка серверного WS к BingX");
+          if (попытка === 0) console.error("[поток] ошибка WS BingX");
         });
         сокет.addEventListener("close", (событие) => {
           const код = "code" in событие ? Number((событие as CloseEvent).code) : 0;
-          console.warn(`[поток] BingX WS закрыт code=${код}`);
           if (закрыт) {
             остановить();
             return;
           }
           попытка += 1;
+          if (попытка === 1 || попытка % 5 === 0) console.warn(`[поток] WS закрыт code=${код}, переподключение`);
           const пауза = Math.min(8000, 400 * попытка);
           переподключение = setTimeout(открыть, пауза);
         });
