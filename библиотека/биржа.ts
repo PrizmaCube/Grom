@@ -1006,6 +1006,7 @@ export async function отобратьРынок(режим: Режим): Promis
   wsРынок: string;
   btc: { цена: number; изменение24ч: number };
   монеты: МонетаСкринера[];
+  каталог: КаталогМонета[];
 }> {
   const [тикерыСырые, премииСырые, контрактыСырые] = await Promise.all([
     запросБиржи(режим, "GET", "/openApi/swap/v2/quote/ticker", {}, "live"),
@@ -1128,12 +1129,21 @@ export async function отобратьРынок(режим: Режим): Promis
 
   кандидаты.sort((а, б) => б.балл - а.балл);
   const топ = кандидаты.slice(0, 9);
+  const каталог = [...всеМонеты]
+    .sort((а, б) => б.оборотUsdt - а.оборотUsdt)
+    .map((м) => ({
+      символ: м.символ,
+      цена: м.цена,
+      изменение24ч: м.изменение24ч,
+      оборотUsdt: м.оборотUsdt,
+    }));
   return {
     режим,
     обновлено: Date.now(),
     wsРынок: БАЗЫ.live.ws,
     btc,
     монеты: топ,
+    каталог,
   };
 }
 
@@ -1154,7 +1164,7 @@ function этоUsdtБессрочный(символ: string): boolean {
 }
 
 export const ИНТЕРВАЛ_ТОПА_МС = 6 * 60 * 60 * 1000;
-export const ВЕРСИЯ_ОТБОРА = 4;
+export const ВЕРСИЯ_ОТБОРА = 5;
 export const СМЕЩЕНИЕ_ЕКБ_МС = 5 * 60 * 60 * 1000;
 const ПУТЬ_ТОПА = path.join(process.cwd(), "данные", "топ.json");
 
@@ -1163,6 +1173,13 @@ export function форматЕкб(мс = Date.now()): string {
   const п = (n: number) => String(n).padStart(2, "0");
   return `${дата.getUTCFullYear()}-${п(дата.getUTCMonth() + 1)}-${п(дата.getUTCDate())} ${п(дата.getUTCHours())}:${п(дата.getUTCMinutes())}:${п(дата.getUTCSeconds())}`;
 }
+
+export type КаталогМонета = {
+  символ: string;
+  цена: number;
+  изменение24ч: number;
+  оборотUsdt: number;
+};
 
 export type СохранённыйТоп = {
   пояс: string;
@@ -1176,6 +1193,7 @@ export type СохранённыйТоп = {
   wsРынок: string;
   btc: { цена: number; изменение24ч: number };
   монеты: МонетаСкринера[];
+  каталог?: КаталогМонета[];
 };
 
 export function прочитатьСохранённыйТоп(): СохранённыйТоп | null {
@@ -1204,6 +1222,7 @@ export function сохранитьТоп(снимок: {
   wsРынок: string;
   btc: { цена: number; изменение24ч: number };
   монеты: МонетаСкринера[];
+  каталог?: КаталогМонета[];
 }): СохранённыйТоп {
   const следующее = снимок.обновлено + ИНТЕРВАЛ_ТОПА_МС;
   const пакет: СохранённыйТоп = {
@@ -1218,9 +1237,10 @@ export function сохранитьТоп(снимок: {
     wsРынок: снимок.wsРынок,
     btc: снимок.btc,
     монеты: снимок.монеты.slice(0, 9),
+    каталог: снимок.каталог ?? [],
   };
   fs.mkdirSync(path.dirname(ПУТЬ_ТОПА), { recursive: true });
   fs.writeFileSync(ПУТЬ_ТОПА, JSON.stringify(пакет, null, 2), "utf8");
-  console.log(`[топ] обновлён ${пакет.монеты.length} · ${пакет.следующееОбновлениеЕкб} ЕКБ`);
+  console.log(`[топ] обновлён ${пакет.монеты.length} · каталог ${пакет.каталог?.length ?? 0} · ${пакет.следующееОбновлениеЕкб} ЕКБ`);
   return пакет;
 }

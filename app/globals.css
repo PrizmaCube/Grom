@@ -420,6 +420,102 @@ button { font: inherit; }
   cursor: pointer;
 }
 .полный:hover { color: #e8eef5; background: #1a2430; }
+.избранное-кнопка {
+  width: 26px;
+  height: 26px;
+  margin-left: 2px;
+  border: 0;
+  border-radius: 6px;
+  color: #5b6b7c;
+  background: transparent;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+.избранное-кнопка:hover { color: #fbbf24; background: #1a2430; }
+.избранное-кнопка-он { color: #fbbf24; }
+
+.избранные-панель {
+  position: fixed;
+  top: calc(8px + 44px + 8px);
+  right: max(16px, env(safe-area-inset-right));
+  width: min(360px, calc(100vw - 24px));
+  max-height: min(52vh, 420px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 50;
+  border-radius: 12px;
+  border: 1px solid #2a3a4a;
+  background: #0e151c;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+.избранные-поиск {
+  padding: 0 12px 8px;
+}
+.избранные-поиск input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #243140;
+  background: #121a22;
+  color: #e8eef5;
+  font-size: 12px;
+  outline: none;
+}
+.избранные-поиск input:focus { border-color: #3b4d5e; }
+.избранные-поиск input::placeholder { color: #667788; }
+.избранные-блок {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px 10px;
+  overflow: auto;
+  min-height: 0;
+}
+.избранные-метка {
+  padding: 4px 6px 6px;
+  color: #667788;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.избранные-ряд {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+}
+.избранные-ряд:hover { background: #152029; }
+.избранные-имя {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #e8eef5;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+.избранные-звезда {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #5b6b7c;
+  cursor: pointer;
+  font-size: 14px;
+}
+.избранные-звезда:hover { color: #fbbf24; }
+.избранные-звезда-он { color: #fbbf24; }
 
 .терминал {
   position: fixed;
