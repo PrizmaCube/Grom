@@ -130,6 +130,33 @@ export function нормализоватьТаймфрейм(значение: s
   return ТАЙМФРЕЙМЫ.has(значение ?? "") ? (значение as string) : "5m";
 }
 
+/** Общий кулдаун после BingX 100410 — иначе параллельные ретраи добивают лимит. */
+let блокRestДо = 0;
+
+function отметитьЛимитЧастоты(сообщение: string) {
+  const метка = сообщение.match(/(\d{13})/);
+  const изСообщения = метка ? Number(метка[1]) : 0;
+  const сейчас = Date.now();
+  // Доверяем метке только если она в ближайшие 10 минут, иначе пауза 45с.
+  const до =
+    изСообщения > сейчас && изСообщения < сейчас + 10 * 60_000 ? изСообщения + 400 : сейчас + 45_000;
+  блокRestДо = Math.max(блокRestДо, до);
+}
+
+async function ждатьЛимитЧастоты(попытка: number) {
+  const осталось = блокRestДо - Date.now();
+  if (осталось <= 0) return;
+  if (попытка < 1 && осталось <= 12_000) {
+    await new Promise((r) => setTimeout(r, осталось + 200));
+    return;
+  }
+  throw new Error(`BingX 100410: лимит частоты, пауза ${Math.ceil(осталось / 1000)}с`);
+}
+
+export function restЗаблокирован(): boolean {
+  return Date.now() < блокRestДо;
+}
+
 export async function запросБиржи(
   режим: Режим,
   метод: "GET" | "POST" | "PUT" | "DELETE",
@@ -138,6 +165,8 @@ export async function запросБиржи(
   запаснойРежим?: Режим,
   попытка = 0
 ): Promise<unknown> {
+  await ждатьЛимитЧастоты(попытка);
+
   const ключ = process.env.BINGX_API_KEY ?? "";
   const секрет = process.env.BINGX_API_SECRET ?? "";
   if (!ключ || !секрет) {
@@ -188,11 +217,13 @@ export async function запросБиржи(
       if (json.listenKey) return json;
       if (typeof json.code === "number" && json.code !== 0) {
         const сообщение = String(json.msg ?? "ошибка");
-        if (json.code === 100410 && попытка < 1 && !/positionHistory|allFillOrders|income/i.test(путь)) {
-          const метка = сообщение.match(/(\d{13})/);
-          const ждать = метка ? Math.min(Math.max(Number(метка[1]) - Date.now() + 400, 1200), 8000) : 2500;
-          await new Promise((r) => setTimeout(r, ждать));
-          return запросБиржи(режим, метод, путь, параметры, запаснойРежим, попытка + 1);
+        if (json.code === 100410) {
+          отметитьЛимитЧастоты(сообщение);
+          if (попытка < 1 && !/positionHistory|allFillOrders|income/i.test(путь)) {
+            await ждатьЛимитЧастоты(попытка);
+            return запросБиржи(режим, метод, путь, параметры, запаснойРежим, попытка + 1);
+          }
+          throw new Error(`BingX 100410: лимит частоты, пауза ${Math.ceil(Math.max(0, блокRestДо - Date.now()) / 1000)}с`);
         }
         throw new Error(`BingX ${json.code}: ${сообщение}`);
       }
@@ -589,20 +620,41 @@ export function округлитьШаг(значение: number, шаг: numbe
   return Number(готово.toFixed(Math.min(12, точность)));
 }
 
-export async function снимокТорговли(режим: Режим, символ: string) {
-  const [ордераСырые, позицииСырые, плечоСырое, dualСырой, контрактыСырые] = await Promise.all([
-    запросБиржи(режим, "GET", "/openApi/swap/v2/trade/openOrders", { symbol: символ }),
-    запросБиржи(режим, "GET", "/openApi/swap/v2/user/positions", { symbol: символ }),
-    запросБиржи(режим, "GET", "/openApi/swap/v2/trade/leverage", { symbol: символ }).catch(() => ({})),
-    запросБиржи(режим, "GET", "/openApi/swap/v1/positionSide/dual").catch(() => ({})),
-    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/contracts", { symbol: символ }, "live").catch(() => []),
+type СнимокТорговлиДанные = {
+  ордера: ОрдерБиржи[];
+  позиции: ПозицияБиржи[];
+  плечо: number;
+  dual: boolean;
+  спека: СпекаКонтракта;
+};
+
+const кэшСнимкаТорговли = new Map<string, { время: number; данные: СнимокТорговлиДанные }>();
+const кэшМетаТорговли = new Map<string, { время: number; плечо: number; dual: boolean; спека: СпекаКонтракта }>();
+const кэшСнимкаСчёта = new Map<string, { время: number; данные: { ордера: ОрдерБиржи[]; позиции: ПозицияБиржи[] } }>();
+
+const СПЕКА_ЗАПАС: СпекаКонтракта = {
+  шагЦены: 0.000001,
+  шагКолва: 1,
+  точностьЦены: 6,
+  точностьКолва: 0,
+  минКолво: 0,
+  минUsdt: 0,
+};
+
+async function метаТорговли(режим: Режим, символ: string) {
+  const ключ = `${режим}:${символ}`;
+  const кэш = кэшМетаТорговли.get(ключ);
+  if (кэш && Date.now() - кэш.время < 5 * 60_000) return кэш;
+  if (restЗаблокирован() && кэш) return кэш;
+
+  const [плечоРез, dualРез, контрактыРез] = await Promise.allSettled([
+    запросБиржи(режим, "GET", "/openApi/swap/v2/trade/leverage", { symbol: символ }),
+    запросБиржи(режим, "GET", "/openApi/swap/v1/positionSide/dual"),
+    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/contracts", { symbol: символ }, "live"),
   ]);
-  const ордера = списокИз(ордераСырые)
-    .map((о) => разобратьОрдер(о))
-    .filter((о): о is ОрдерБиржи => Boolean(о && о.символ === символ));
-  const позиции = списокИз(позицииСырые)
-    .map((п) => разобратьПозицию(п))
-    .filter((п): п is ПозицияБиржи => Boolean(п && п.символ === символ));
+  const плечоСырое = плечоРез.status === "fulfilled" ? плечоРез.value : {};
+  const dualСырой = dualРез.status === "fulfilled" ? dualРез.value : {};
+  const контрактыСырые = контрактыРез.status === "fulfilled" ? контрактыРез.value : [];
   const плечоОбъект = (Array.isArray(плечоСырое) ? плечоСырое[0] : плечоСырое) as Record<string, unknown>;
   const dualОбъект = (dualСырой ?? {}) as Record<string, unknown>;
   const dual = dualОбъект.dualSidePosition === true || dualОбъект.dualSidePosition === "true";
@@ -615,13 +667,52 @@ export async function снимокТорговли(режим: Режим, си�
     минКолво: число(контракт.tradeMinQuantity, 0),
     минUsdt: число(контракт.tradeMinUSDT, 0),
   };
-  return {
-    ордера,
-    позиции,
-    плечо: число(плечоОбъект.longLeverage ?? плечоОбъект.leverage, 10) || 10,
-    dual,
-    спека,
+  const готово = {
+    время: Date.now(),
+    плечо: число(плечоОбъект.longLeverage ?? плечоОбъект.leverage, кэш?.плечо ?? 10) || 10,
+    dual: dualРез.status === "fulfilled" ? dual : (кэш?.dual ?? true),
+    спека: контрактыРез.status === "fulfilled" ? спека : (кэш?.спека ?? СПЕКА_ЗАПАС),
   };
+  кэшМетаТорговли.set(ключ, готово);
+  return готово;
+}
+
+export async function снимокТорговли(режим: Режим, символ: string): Promise<СнимокТорговлиДанные> {
+  const ключ = `${режим}:${символ}`;
+  const кэш = кэшСнимкаТорговли.get(ключ);
+  if (кэш && Date.now() - кэш.время < 2_500) return кэш.данные;
+  // При 100410 отдаём свежий кэш, не долбим REST снова.
+  if (restЗаблокирован() && кэш && Date.now() - кэш.время < 90_000) return кэш.данные;
+
+  const [ордераРез, позицииРез] = await Promise.allSettled([
+    запросБиржи(режим, "GET", "/openApi/swap/v2/trade/openOrders", { symbol: символ }),
+    запросБиржи(режим, "GET", "/openApi/swap/v2/user/positions", { symbol: символ }),
+  ]);
+  if (ордераРез.status === "rejected" && позицииРез.status === "rejected") {
+    if (кэш) return кэш.данные;
+    throw ордераРез.reason instanceof Error ? ордераРез.reason : new Error("Нет снимка");
+  }
+  const ордера = списокИз(ордераРез.status === "fulfilled" ? ордераРез.value : [])
+    .map((о) => разобратьОрдер(о))
+    .filter((о): о is ОрдерБиржи => Boolean(о && о.символ === символ));
+  const позиции = списокИз(позицииРез.status === "fulfilled" ? позицииРез.value : [])
+    .map((п) => разобратьПозицию(п))
+    .filter((п): п is ПозицияБиржи => Boolean(п && п.символ === символ));
+  const мета = await метаТорговли(режим, символ).catch(() => кэшМетаТорговли.get(ключ) ?? {
+    время: 0,
+    плечо: кэш?.данные.плечо ?? 10,
+    dual: кэш?.данные.dual ?? true,
+    спека: кэш?.данные.спека ?? СПЕКА_ЗАПАС,
+  });
+  const данные: СнимокТорговлиДанные = {
+    ордера: ордераРез.status === "fulfilled" ? ордера : (кэш?.данные.ордера ?? ордера),
+    позиции: позицииРез.status === "fulfilled" ? позиции : (кэш?.данные.позиции ?? позиции),
+    плечо: мета.плечо,
+    dual: мета.dual,
+    спека: мета.спека,
+  };
+  кэшСнимкаТорговли.set(ключ, { время: Date.now(), данные });
+  return данные;
 }
 
 function живойОрдер(статус: string): boolean {
@@ -655,6 +746,11 @@ async function позицииПоСимволам(режим: Режим, сим
 }
 
 export async function снимокСчёта(режим: Режим, запасныеСимволы: string[] = []) {
+  const ключКэша = `${режим}:счёт`;
+  const кэш = кэшСнимкаСчёта.get(ключКэша);
+  if (кэш && Date.now() - кэш.время < 2_000) return кэш.данные;
+  if (restЗаблокирован() && кэш && Date.now() - кэш.время < 90_000) return кэш.данные;
+
   const [ордераРез, позицииРез] = await Promise.allSettled([
     запросБиржи(режим, "GET", "/openApi/swap/v2/trade/openOrders"),
     запросБиржи(режим, "GET", "/openApi/swap/v2/user/positions"),
@@ -674,19 +770,31 @@ export async function снимокСчёта(режим: Режим, запас�
     /* listenKey подхватит */
   }
   if (!позицииОк || (!позиции.length && запасныеСимволы.length)) {
-    const запас = await позицииПоСимволам(режим, запасныеСимволы);
-    if (!позицииОк) {
-      if (!запас.ок) throw new Error("Нет снимка позиций с биржи");
-      позиции = запас.позиции;
-      позицииОк = true;
-    } else if (запас.ок) {
-      позиции = запас.позиции;
+    if (!restЗаблокирован()) {
+      const запас = await позицииПоСимволам(режим, запасныеСимволы);
+      if (!позицииОк) {
+        if (!запас.ок) {
+          if (кэш) return кэш.данные;
+          throw new Error("Нет снимка позиций с биржи");
+        }
+        позиции = запас.позиции;
+        позицииОк = true;
+      } else if (запас.ок) {
+        позиции = запас.позиции;
+      }
+    } else if (кэш) {
+      return кэш.данные;
     }
   }
   const ордера = списокИз(ордераСырые)
     .map((о) => разобратьОрдер(о))
     .filter((о): о is ОрдерБиржи => Boolean(о && живойОрдер(о.статус)));
-  return { ордера, позиции };
+  const данные = {
+    ордера: ордераРез.status === "fulfilled" ? ордера : (кэш?.данные.ордера ?? ордера),
+    позиции: позицииОк ? позиции : (кэш?.данные.позиции ?? позиции),
+  };
+  кэшСнимкаСчёта.set(ключКэша, { время: Date.now(), данные });
+  return данные;
 }
 
 export async function выставитьОрдер(режим: Режим, параметры: Record<string, unknown>) {

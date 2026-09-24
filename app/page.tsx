@@ -1583,10 +1583,10 @@ export default function Страница() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [режим]);
 
-  // Ускоряем опрос истории, пока открыта позиция.
+  // Ускоряем опрос истории, пока открыта позиция — без срочно каждый раз (иначе 100410).
   useEffect(() => {
     if (!позиции.length) return;
-    const таймер = window.setInterval(() => void загрузитьИсторию(режим, true, true), 15_000);
+    const таймер = window.setInterval(() => void загрузитьИсторию(режим, true, false), 25_000);
     return () => window.clearInterval(таймер);
   }, [режим, позиции.length, загрузитьИсторию]);
 

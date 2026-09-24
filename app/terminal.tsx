@@ -449,7 +449,12 @@ export function Терминал({
 
   const ключСерии = `${монета.символ}#т`;
 
+  const снимокДебаунс = useRef(0);
+  const снимокВполёте = useRef(false);
+
   const снимок = useCallback(async () => {
+    if (снимокВполёте.current) return;
+    снимокВполёте.current = true;
     try {
       const ответ = await fetch(`/api/torg?режим=${режим}&символ=${монета.символ}`, { cache: "no-store" });
       const json = await ответ.json();
@@ -462,9 +467,26 @@ export function Терминал({
       if (json.спека) спекаRef.current = json.спека as Спека;
       setОшибка("");
     } catch (e) {
-      setОшибка(e instanceof Error ? e.message : "Нет снимка счёта");
+      const сообщение = e instanceof Error ? e.message : "Нет снимка счёта";
+      // 100410 — не затираем рабочий экран красной полосой, WS уже держит ордера/позиции.
+      if (/100410|лимит частоты/i.test(сообщение)) return;
+      setОшибка(сообщение);
+    } finally {
+      снимокВполёте.current = false;
     }
   }, [режим, монета.символ]);
+
+  const запроситьСнимок = useCallback(
+    (сразу = false) => {
+      window.clearTimeout(снимокДебаунс.current);
+      if (сразу) {
+        void снимок();
+        return;
+      }
+      снимокДебаунс.current = window.setTimeout(() => void снимок(), 450);
+    },
+    [снимок]
+  );
 
   useEffect(() => {
     if (тянемRef.current) return;
@@ -481,6 +503,7 @@ export function Терминал({
     const сохранёнОбъем = Number(window.localStorage.getItem("торг-объем"));
     if (сохранёнОбъем > 0) setОбъем(сохранёнОбъем);
     setПлечо(10);
+    return () => window.clearTimeout(снимокДебаунс.current);
   }, [снимок, монета.символ]);
 
   useEffect(() => {
@@ -502,7 +525,7 @@ export function Терминал({
         const без = прошлые.filter((о) => о.id !== ордер.id);
         return живойСтатус(ордер.статус) ? [...без, ордер] : без;
       });
-      if (/FILL/i.test(ордер.статус)) void снимок();
+      if (/FILL/i.test(ордер.статус)) запроситьСнимок();
     }
     if (событиеСчёта.позиции) {
       const свои = событиеСчёта.позиции.filter((п) => п.символ === монета.символ);
@@ -515,7 +538,7 @@ export function Терминал({
         });
       }
     }
-  }, [событиеСчёта, монета.символ, снимок]);
+  }, [событиеСчёта, монета.символ, запроситьСнимок]);
 
   useEffect(() => {
     const наКлавишу = (e: KeyboardEvent) => {
@@ -544,7 +567,7 @@ export function Терминал({
         return json;
       } catch (e) {
         const сообщение = e instanceof Error ? e.message : "Ошибка ордера";
-        if (!тихий) setОшибка(сообщение);
+        if (!тихий && !/100410|лимит частоты/i.test(сообщение)) setОшибка(сообщение);
         return undefined;
       } finally {
         if (!тихий) setЗанято(false);
@@ -571,7 +594,7 @@ export function Терминал({
       if (!тянемRef.current) {
         правкаRef.current = false;
         window.setTimeout(() => {
-          if (!тянемRef.current && !правкаRef.current) void снимокRef.current();
+          if (!тянемRef.current && !правкаRef.current) запроситьСнимокRef.current();
         }, 250);
       }
     })();
@@ -934,12 +957,14 @@ export function Терминал({
   const отменитьRef = useRef(отменить);
   const отправитьЗаменуRef = useRef(отправитьЗамену);
   const снимокRef = useRef(снимок);
+  const запроситьСнимокRef = useRef(запроситьСнимок);
   const нарисоватьЛинииRef = useRef(нарисоватьЛинии);
   выставитьЛимитRef.current = выставитьЛимит;
   выставитьЗащитуRef.current = выставитьЗащиту;
   отменитьRef.current = отменить;
   отправитьЗаменуRef.current = отправитьЗамену;
   снимокRef.current = снимок;
+  запроситьСнимокRef.current = запроситьСнимок;
   нарисоватьЛинииRef.current = нарисоватьЛинии;
 
   useEffect(() => {
