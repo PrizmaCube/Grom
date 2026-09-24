@@ -353,6 +353,42 @@ function ордерИзWs(сырой: Record<string, unknown>): ОрдерТер
   };
 }
 
+/** Быстрая сделка из WS FILL — чтобы PnL/история не ждали REST. */
+function сделкаИзWsОрдера(сырой: Record<string, unknown>, вход?: { цена: number; колво: number }): СделкаИстории | null {
+  const статус = String(сырой.status ?? сырой.X ?? сырой.x ?? "").toUpperCase();
+  if (!/FILL/.test(статус)) return null;
+  const символ = String(сырой.symbol ?? сырой.s ?? "");
+  if (!символ) return null;
+  const цена = числоСчёта(сырой.avgPrice ?? сырой.ap ?? сырой.price ?? сырой.p);
+  const колво =
+    числоСчёта(сырой.executedQty ?? сырой.z ?? сырой.filledQty) ||
+    числоСчёта(сырой.origQty ?? сырой.q ?? сырой.quantity);
+  const pnl = числоСчёта(сырой.realizedPnl ?? сырой.realisedPnl ?? сырой.rp ?? сырой.realizedProfit);
+  const комиссия = числоСчёта(сырой.commission ?? сырой.n ?? сырой.fee);
+  const время = числоСчёта(сырой.time ?? сырой.T ?? сырой.updateTime ?? сырой.E) || Date.now();
+  const времяМс = время < 10_000_000_000 ? время * 1000 : время;
+  const id = String(сырой.orderID ?? сырой.orderId ?? сырой.i ?? `${символ}-${времяМс}`);
+  const сторона = String(сырой.positionSide ?? сырой.ps ?? сырой.side ?? сырой.S ?? "");
+  // Только закрытия с PnL или полный круг, если знаем вход.
+  if (!(Math.abs(pnl) > 0) && !(вход && вход.цена > 0 && цена > 0)) return null;
+  return {
+    id: `ws:${id}`,
+    время: времяМс,
+    символ,
+    сторона,
+    колво: Math.abs(колво || вход?.колво || 0),
+    вход: вход?.цена && вход.цена > 0 ? вход.цена : 0,
+    выход: цена,
+    pnl,
+    комиссия,
+  };
+}
+
+function влитьСделку(список: СделкаИстории[], сделка: СделкаИстории): СделкаИстории[] {
+  const без = список.filter((с) => с.id !== сделка.id && !(с.символ === сделка.символ && Math.abs(с.время - сделка.время) < 3000 && Math.abs(с.pnl - сделка.pnl) < 1e-6));
+  return [сделка, ...без].sort((а, б) => б.время - а.время).slice(0, 50);
+}
+
 function позицияИзWs(сырой: Record<string, unknown>): ПозицияТерминала | null {
   const символ = String(сырой.symbol ?? сырой.s ?? "");
   if (!символ) return null;
@@ -1255,6 +1291,8 @@ export default function Страница() {
   const историяТаймеры = useRef<number[]>([]);
   const историяЗапрос = useRef(0);
   const сделкиЕстьRef = useRef(false);
+  const историяДебаунс = useRef(0);
+  const входыWsRef = useRef<Map<string, { цена: number; колво: number; время: number }>>(new Map());
 
   useEffect(() => {
     setИзбранные(читатьИзбранные());
@@ -1463,9 +1501,14 @@ export default function Страница() {
       const json = await ответ.json();
       if (мой !== историяЗапрос.current) return [];
       const список = ((json.сделки as СделкаИстории[]) ?? []).filter((с) => с.символ);
-      сделкиЕстьRef.current = список.length > 0;
-      setСделки(список);
-      setИсторияОшибка(json.ошибка && !список.length ? String(json.ошибка) : "");
+      if (список.length) {
+        setСделки(список);
+        сделкиЕстьRef.current = true;
+        setИсторияОшибка("");
+      } else if (!сделкиЕстьRef.current) {
+        setСделки([]);
+        setИсторияОшибка(json.ошибка ? String(json.ошибка) : "");
+      }
       return список;
     } catch (ошибка) {
       if (мой === историяЗапрос.current && !тихий) {
@@ -1477,13 +1520,24 @@ export default function Страница() {
     }
   }, []);
 
+  const запроситьИсторию = useCallback(
+    (текущийРежим: Режим, срочно = false) => {
+      window.clearTimeout(историяДебаунс.current);
+      историяДебаунс.current = window.setTimeout(() => {
+        void загрузитьИсторию(текущийРежим, true, срочно);
+      }, срочно ? 350 : 900);
+    },
+    [загрузитьИсторию]
+  );
+
   const обновитьПослеСделки = useCallback(
     (текущийРежим: Режим) => {
       void загрузитьСчёт(текущийРежим);
       void загрузитьБаланс(текущийРежим);
       for (const id of историяТаймеры.current) window.clearTimeout(id);
       историяТаймеры.current = [];
-      const попытки = [400, 2500];
+      // Сразу + ещё раз: биржа иногда отдаёт fill/income с задержкой (особенно SL/TP).
+      const попытки = [0, 800, 2500, 6000];
       for (const задержка of попытки) {
         const id = window.setTimeout(() => {
           void загрузитьИсторию(текущийРежим, true, true);
@@ -1515,15 +1569,26 @@ export default function Страница() {
 
   useEffect(() => {
     void загрузитьИсторию(режим, false);
-    const таймер = window.setInterval(() => void загрузитьИсторию(режим, true), 5 * 60_000);
+    const тихий = () => void загрузитьИсторию(режим, true, false);
+    // Чаще, когда есть позиции — SL/TP иногда не приходят по WS.
+    const таймер = window.setInterval(() => {
+      тихий();
+    }, позицииRef.current.length ? 20_000 : 45_000);
     return () => {
       window.clearInterval(таймер);
+      window.clearTimeout(историяДебаунс.current);
       for (const id of историяТаймеры.current) window.clearTimeout(id);
       историяТаймеры.current = [];
     };
-    // только смена режима — не на каждый тик рынка
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [режим]);
+
+  // Ускоряем опрос истории, пока открыта позиция.
+  useEffect(() => {
+    if (!позиции.length) return;
+    const таймер = window.setInterval(() => void загрузитьИсторию(режим, true, true), 15_000);
+    return () => window.clearInterval(таймер);
+  }, [режим, позиции.length, загрузитьИсторию]);
 
   useEffect(() => {
     try {
@@ -1623,7 +1688,44 @@ export default function Страница() {
             });
             if (/FILL|CANCELED|CANCELLED|EXPIRED/i.test(ордер.статус)) {
               void запроситьСчёт(режим);
-              if (/FILL/i.test(ордер.статус)) обновитьПослеСделки(режим);
+            }
+            if (/FILL/i.test(ордер.статус)) {
+              const внутренний = какОбъект(пакет.data);
+              const сыройОрдер = какОбъект(пакет.o ?? внутренний.o ?? пакет.order ?? внутренний.order);
+              const ключВхода = `${ордер.символ}:${ордер.позиция || "BOTH"}`;
+              const ценаИсп =
+                числоСчёта(сыройОрдер.avgPrice ?? сыройОрдер.ap) ||
+                числоСчёта(сыройОрдер.price ?? сыройОрдер.p) ||
+                ордер.цена;
+              const колвоИсп =
+                числоСчёта(сыройОрдер.executedQty ?? сыройОрдер.z) ||
+                числоСчёта(сыройОрдер.origQty ?? сыройОрдер.q) ||
+                ордер.колво;
+              const pnl = числоСчёта(сыройОрдер.realizedPnl ?? сыройОрдер.realisedPnl ?? сыройОрдер.rp);
+              const вход = входыWsRef.current.get(ключВхода);
+
+              if (Math.abs(pnl) < 1e-12 && ценаИсп > 0) {
+                // Открытие / доливка — запоминаем вход для круга.
+                const был = вход;
+                if (был && Math.abs(Date.now() - был.время) < 120_000) {
+                  const сумма = был.колво + Math.abs(колвоИсп);
+                  входыWsRef.current.set(ключВхода, {
+                    цена: сумма > 0 ? (был.цена * был.колво + ценаИсп * Math.abs(колвоИсп)) / сумма : ценаИсп,
+                    колво: сумма,
+                    время: Date.now(),
+                  });
+                } else {
+                  входыWsRef.current.set(ключВхода, { цена: ценаИсп, колво: Math.abs(колвоИсп), время: Date.now() });
+                }
+              } else {
+                const сделка = сделкаИзWsОрдера(сыройОрдер, вход);
+                if (сделка) {
+                  setСделки((прошлые) => влитьСделку(прошлые, сделка));
+                  сделкиЕстьRef.current = true;
+                  входыWsRef.current.delete(ключВхода);
+                }
+              }
+              обновитьПослеСделки(режим);
             }
           }
           setСобытиеСчёта(событие);
