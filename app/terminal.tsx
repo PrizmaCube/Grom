@@ -160,6 +160,30 @@ function какМс(время: number): number {
   return время < 10_000_000_000 ? время * 1000 : время;
 }
 
+function ключПлана(символ: string) {
+  return `торг-план:${символ}`;
+}
+
+function читатьПлан(символ: string): { tp: number; sl: number } {
+  try {
+    const сырой = window.localStorage.getItem(ключПлана(символ));
+    if (!сырой) return { tp: 0, sl: 0 };
+    const з = JSON.parse(сырой) as { tp?: number; sl?: number };
+    return { tp: Number(з.tp) > 0 ? Number(з.tp) : 0, sl: Number(з.sl) > 0 ? Number(з.sl) : 0 };
+  } catch {
+    return { tp: 0, sl: 0 };
+  }
+}
+
+function писатьПлан(символ: string, tp: number, sl: number) {
+  const ключ = ключПлана(символ);
+  if (!(tp > 0) && !(sl > 0)) {
+    window.localStorage.removeItem(ключ);
+    return;
+  }
+  window.localStorage.setItem(ключ, JSON.stringify({ tp: tp > 0 ? tp : 0, sl: sl > 0 ? sl : 0 }));
+}
+
 function ключВида(символ: string, тф: string) {
   return `вид-графика:${символ}:${тф}`;
 }
@@ -408,6 +432,10 @@ export function Терминал({
   const планTpRef = useRef(0);
   const планSlRef = useRef(0);
   const планШлём = useRef(false);
+  /** Ключ tp|sl после неудачи автопостановки — не долбим BingX в цикле. */
+  const планОтказКлюч = useRef("");
+  const [планTp, setПланTp] = useState(0);
+  const [планSl, setПланSl] = useState(0);
   const ценаRef = useRef(монета.цена);
   const тянемRef = useRef<{ id: string; роль: "лимит" | "tp" | "sl" | "стоп"; цена: number; план?: boolean } | null>(null);
   const пропускКлика = useRef(false);
@@ -446,6 +474,33 @@ export function Терминал({
   входRef.current = вход;
   плотностиRef.current = плотности;
   ценаRef.current = монета.цена;
+
+  const сохранитьПлан = useCallback(
+    (tp: number, sl: number) => {
+      планTpRef.current = tp;
+      планSlRef.current = sl;
+      setПланTp(tp);
+      setПланSl(sl);
+      писатьПлан(монета.символ, tp, sl);
+      // Смена плана — можно снова пробовать автопостановку.
+      планОтказКлюч.current = "";
+    },
+    [монета.символ]
+  );
+
+  /** BingX сверяет TP/SL с текущей ценой (не только со средней). */
+  const проверкаTpSlРынок = useCallback((вид: "tp" | "sl", цена: number, лонг: boolean) => {
+    const рынок = ценаRef.current;
+    if (!(рынок > 0) || !(цена > 0)) return "";
+    if (вид === "tp") {
+      if (лонг && !(цена > рынок)) return `TP ${форматЦены(цена)} выше текущей ${форматЦены(рынок)}`;
+      if (!лонг && !(цена < рынок)) return `TP ${форматЦены(цена)} ниже текущей ${форматЦены(рынок)} (уже пройден)`;
+    } else {
+      if (лонг && !(цена < рынок)) return `SL ${форматЦены(цена)} ниже текущей ${форматЦены(рынок)}`;
+      if (!лонг && !(цена > рынок)) return `SL ${форматЦены(цена)} выше текущей ${форматЦены(рынок)} (уже пройден)`;
+    }
+    return "";
+  }, []);
 
   const ключСерии = `${монета.символ}#т`;
 
@@ -503,6 +558,13 @@ export function Терминал({
     const сохранёнОбъем = Number(window.localStorage.getItem("торг-объем"));
     if (сохранёнОбъем > 0) setОбъем(сохранёнОбъем);
     setПлечо(10);
+    const план = читатьПлан(монета.символ);
+    планTpRef.current = план.tp;
+    планSlRef.current = план.sl;
+    setПланTp(план.tp);
+    setПланSl(план.sl);
+    планОтказКлюч.current = "";
+    планШлём.current = false;
     return () => window.clearTimeout(снимокДебаунс.current);
   }, [снимок, монета.символ]);
 
@@ -567,7 +629,7 @@ export function Терминал({
         return json;
       } catch (e) {
         const сообщение = e instanceof Error ? e.message : "Ошибка ордера";
-        if (!тихий && !/100410|лимит частоты/i.test(сообщение)) setОшибка(сообщение);
+        if (!тихий && !/100410|лимит частоты|109429/i.test(сообщение)) setОшибка(сообщение);
         return undefined;
       } finally {
         if (!тихий) setЗанято(false);
@@ -667,16 +729,18 @@ export function Терминал({
       if (!ответ) setОрдера((прошлые) => прошлые.filter((о) => о.id !== id));
       else {
         setОшибка(черезРынок && (tp > 0 || sl > 0) ? "вход принят · TP/SL встанут после открытия" : "");
-        if (!черезРынок) {
-          планTpRef.current = 0;
-          планSlRef.current = 0;
+        // План держим до появления реальных TP/SL на бирже (TRIGGER не умеет прикрепить; после F5 линии не теряем).
+        if (!черезРынок && !(tp > 0 || sl > 0)) {
+          сохранитьПлан(0, 0);
           нарисоватьЛинииRef.current();
+        } else {
+          писатьПлан(монета.символ, планTpRef.current, планSlRef.current);
         }
         шагКликовRef.current = "tp";
         if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА.tp;
       }
     },
-    [действие, колвоМонет, монета.символ, сторонаПозиции]
+    [действие, колвоМонет, монета.символ, сторонаПозиции, сохранитьПлан]
   );
 
   const выставитьЗащиту = useCallback(
@@ -684,8 +748,8 @@ export function Терминал({
       const п = позицииRef.current[0];
       if (!п) {
         // Нет позиции: сохраняем план и рисуем линию — при входе ордера уйдут на биржу.
-        if (вид === "tp") планTpRef.current = цена;
-        else планSlRef.current = цена;
+        if (вид === "tp") сохранитьПлан(цена, планSlRef.current);
+        else сохранитьПлан(планTpRef.current, цена);
         нарисоватьЛинииRef.current();
         const естьВход = ордераRef.current.some((о) => {
           const роль = рольОрдера(о);
@@ -698,7 +762,7 @@ export function Терминал({
         );
         шагКликовRef.current = вид === "tp" ? "sl" : "вход";
         if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
-        return;
+        return true;
       }
       const лонг = п.колво > 0 && !/SHORT/i.test(п.сторона);
       const сторона = лонг ? "SELL" : "BUY";
@@ -706,19 +770,24 @@ export function Терминал({
       const qty = Math.abs(п.колво);
       if (!(qty > 0) || !(цена > 0)) {
         setОшибка("Нет количества или цены для TP/SL");
-        return;
+        return false;
       }
       if (вид === "tp" && ((лонг && цена <= п.средняя) || (!лонг && цена >= п.средняя))) {
         setОшибка(лонг ? "TP выше средней Long" : "TP ниже средней Short");
-        return;
+        return false;
       }
       if (вид === "sl" && ((лонг && цена >= п.средняя) || (!лонг && цена <= п.средняя))) {
         setОшибка(лонг ? "SL ниже средней Long" : "SL выше средней Short");
-        return;
+        return false;
+      }
+      const рынокОшибка = проверкаTpSlРынок(вид, цена, лонг);
+      if (рынокОшибка) {
+        setОшибка(рынокОшибка);
+        return false;
       }
       const существующий = ордераRef.current.find((о) => рольОрдера(о, п.сторона) === вид);
       if (существующий) {
-        await действие({
+        const замена = await действие({
           действие: "замена",
           id: существующий.id,
           сторона: существующий.сторона,
@@ -727,11 +796,12 @@ export function Терминал({
           цена,
           колво: существующий.колво || qty,
         });
-        if (вид === "tp") планTpRef.current = 0;
-        else планSlRef.current = 0;
+        if (!замена) return false;
+        if (вид === "tp") сохранитьПлан(0, планSlRef.current);
+        else сохранитьПлан(планTpRef.current, 0);
         шагКликовRef.current = вид === "tp" ? "sl" : "вход";
         if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
-        return;
+        return true;
       }
       const ответ = await действие({
         действие: вид,
@@ -741,14 +811,16 @@ export function Терминал({
         колво: qty,
       });
       if (ответ) {
-        if (вид === "tp") планTpRef.current = 0;
-        else планSlRef.current = 0;
+        if (вид === "tp") сохранитьПлан(0, планSlRef.current);
+        else сохранитьПлан(планTpRef.current, 0);
         setОшибка("");
         шагКликовRef.current = вид === "tp" ? "sl" : "вход";
         if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
+        return true;
       }
+      return false;
     },
-    [действие]
+    [действие, сохранитьПлан, проверкаTpSlРынок]
   );
 
   const отменить = useCallback(
@@ -767,8 +839,7 @@ export function Терминал({
         await действие({ действие: "отмена", id: о.id }, true);
       }
       if (роль === "лимит" || роль === "стоп") {
-        планTpRef.current = 0;
-        планSlRef.current = 0;
+        сохранитьПлан(0, 0);
         шагКликовRef.current = "вход";
         if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА.вход;
         setОшибка("");
@@ -781,18 +852,17 @@ export function Терминал({
       await снимок();
       onСчёт?.();
     },
-    [действие, снимок, onСчёт]
+    [действие, снимок, onСчёт, сохранитьПлан]
   );
 
   const отменитьВсе = useCallback(async () => {
     await действие({ действие: "отменаВсе" });
-    планTpRef.current = 0;
-    планSlRef.current = 0;
+    сохранитьПлан(0, 0);
     шагКликовRef.current = "вход";
     if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА.вход;
     нарисоватьЛинииRef.current();
     setОшибка("");
-  }, [действие]);
+  }, [действие, сохранитьПлан]);
 
   const закрытьПозицию = useCallback(
     async (п: ПозицияТерминала) => {
@@ -959,6 +1029,7 @@ export function Терминал({
   const снимокRef = useRef(снимок);
   const запроситьСнимокRef = useRef(запроситьСнимок);
   const нарисоватьЛинииRef = useRef(нарисоватьЛинии);
+  const сохранитьПланRef = useRef(сохранитьПлан);
   выставитьЛимитRef.current = выставитьЛимит;
   выставитьЗащитуRef.current = выставитьЗащиту;
   отменитьRef.current = отменить;
@@ -966,6 +1037,7 @@ export function Терминал({
   снимокRef.current = снимок;
   запроситьСнимокRef.current = запроситьСнимок;
   нарисоватьЛинииRef.current = нарисоватьЛинии;
+  сохранитьПланRef.current = сохранитьПлан;
 
   useEffect(() => {
     if (входВыбран.current) return;
@@ -976,9 +1048,21 @@ export function Терминал({
 
   useEffect(() => {
     нарисоватьЛинии();
-  }, [ордера, позиции, монета.цена, нарисоватьЛинии]);
+  }, [ордера, позиции, монета.цена, планTp, планSl, нарисоватьЛинии]);
 
-  // После открытия позиции сразу ставим запланированные TP/SL.
+  // Стираем локальный план, когда на бирже уже есть живой TP/SL.
+  useEffect(() => {
+    const сторона = позиции[0]?.сторона;
+    const естьTp = ордера.some((о) => рольОрдера(о, сторона) === "tp");
+    const естьSl = ордера.some((о) => рольОрдера(о, сторона) === "sl");
+    if (!естьTp && !естьSl) return;
+    const tp = естьTp ? 0 : планTpRef.current;
+    const sl = естьSl ? 0 : планSlRef.current;
+    if (tp === планTpRef.current && sl === планSlRef.current) return;
+    сохранитьПлан(tp, sl);
+  }, [ордера, позиции, сохранитьПлан]);
+
+  // После открытия позиции сразу ставим запланированные TP/SL (один раз на ключ плана).
   useEffect(() => {
     const п = позиции[0];
     if (!п?.колво || планШлём.current) return;
@@ -989,16 +1073,37 @@ export function Терминал({
     const естьTp = ордера.some((о) => рольОрдера(о, сторонаПоз) === "tp");
     const естьSl = ордера.some((о) => рольОрдера(о, сторонаПоз) === "sl");
     if ((!(tp > 0) || естьTp) && (!(sl > 0) || естьSl)) return;
+    const ключ = `${монета.символ}:${tp}:${sl}`;
+    if (планОтказКлюч.current === ключ) return;
+    const лонг = п.колво > 0 && !/SHORT/i.test(п.сторона);
     планШлём.current = true;
     void (async () => {
+      let отказ = false;
       try {
-        if (tp > 0 && !естьTp) await выставитьЗащиту("tp", tp);
-        if (sl > 0 && !естьSl) await выставитьЗащиту("sl", sl);
+        if (tp > 0 && !естьTp) {
+          const рынокОшибка = проверкаTpSlРынок("tp", tp, лонг);
+          if (рынокОшибка) {
+            setОшибка(рынокОшибка);
+            отказ = true;
+          } else if (!(await выставитьЗащиту("tp", tp))) {
+            отказ = true;
+          }
+        }
+        if (sl > 0 && !естьSl) {
+          const рынокОшибка = проверкаTpSlРынок("sl", sl, лонг);
+          if (рынокОшибка) {
+            setОшибка(рынокОшибка);
+            отказ = true;
+          } else if (!(await выставитьЗащиту("sl", sl))) {
+            отказ = true;
+          }
+        }
       } finally {
+        if (отказ) планОтказКлюч.current = ключ;
         планШлём.current = false;
       }
     })();
-  }, [позиции, ордера, выставитьЗащиту]);
+  }, [позиции, ордера, выставитьЗащиту, проверкаTpSlРынок, монета.символ]);
 
   useEffect(() => {
     нарисоватьПлотностиRef.current?.(плотности);
@@ -1531,8 +1636,8 @@ export function Терминал({
         const план = тянем.план;
         тянем.цена = цена;
         if (план) {
-          if (роль === "tp") планTpRef.current = цена;
-          else if (роль === "sl") планSlRef.current = цена;
+          if (роль === "tp") сохранитьПланRef.current(цена, планSlRef.current);
+          else if (роль === "sl") сохранитьПланRef.current(планTpRef.current, цена);
         } else {
           const след = ордераRef.current.map((о) =>
             о.id === id
@@ -1561,8 +1666,8 @@ export function Терминал({
         if (!найден) return;
         e.preventDefault();
         if (найден.план) {
-          if (найден.роль === "tp") планTpRef.current = 0;
-          else планSlRef.current = 0;
+          if (найден.роль === "tp") сохранитьПланRef.current(0, планSlRef.current);
+          else сохранитьПланRef.current(планTpRef.current, 0);
           нарисоватьЛинииRef.current();
           return;
         }
@@ -1786,7 +1891,7 @@ export function Терминал({
           )}
           <div className="терминал-карточка">
             <div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">Ордера</div>
-            {ордера.length === 0 ? <div className="text-xs text-slate-500">нет открытых</div> : null}
+            {ордера.length === 0 && !(планTp > 0) && !(планSl > 0) ? <div className="text-xs text-slate-500">нет открытых</div> : null}
             {ордера.map((о) => {
               const роль = рольОрдера(о, позиция?.сторона);
               const цена = ценаОрдера(о);
@@ -1803,6 +1908,28 @@ export function Терминал({
                 </div>
               );
             })}
+            {планTp > 0 && !ордера.some((о) => рольОрдера(о, позиция?.сторона) === "tp") ? (
+              <div className="терминал-ордер">
+                <div>
+                  <div className="text-xs font-medium text-emerald-300/90">TP план</div>
+                  <div className="числа text-[11px] text-slate-400">{форматЦены(планTp)}</div>
+                </div>
+                <button className="терминал-х" onClick={() => сохранитьПлан(0, планSl)} aria-label="убрать TP план">
+                  ✕
+                </button>
+              </div>
+            ) : null}
+            {планSl > 0 && !ордера.some((о) => рольОрдера(о, позиция?.сторона) === "sl") ? (
+              <div className="терминал-ордер">
+                <div>
+                  <div className="text-xs font-medium text-rose-300/90">SL план</div>
+                  <div className="числа text-[11px] text-slate-400">{форматЦены(планSl)}</div>
+                </div>
+                <button className="терминал-х" onClick={() => сохранитьПлан(планTp, 0)} aria-label="убрать SL план">
+                  ✕
+                </button>
+              </div>
+            ) : null}
           </div>
         </aside>
       </div>

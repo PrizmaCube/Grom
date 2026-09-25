@@ -132,6 +132,11 @@ button { font: inherit; }
   box-shadow: 0 0 0 2px #facc15, 0 10px 28px rgba(250, 204, 21, 0.22);
 }
 
+.карточка-вход {
+  border-color: #94a3b8;
+  box-shadow: 0 0 0 2px #64748b, 0 10px 28px rgba(100, 116, 139, 0.22);
+}
+
 .чип-позиции {
   max-width: 42%;
   overflow: hidden;
