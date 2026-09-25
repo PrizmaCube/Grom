@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { разобратьКартину, type КартинаПробоя, type ПамятьПлотности } from "./картина";
+import { отправитьЛогМозга } from "./мозг-лог";
+import { найтиНаклонныеУровни } from "@/библиотека/наклоны";
 
 type Режим = "demo" | "live";
 type Таймфрейм = "1m" | "5m" | "15m" | "1h";
@@ -1202,6 +1204,18 @@ export function Терминал({
           autoscaleInfoProvider: () => null,
         })
       );
+      const серииНаклонов = [0, 1].map(() =>
+        chart.addSeries(LineSeries, {
+          color: "rgba(251,146,60,0.9)",
+          lineWidth: 2,
+          lineStyle: 2,
+          lastValueVisible: false,
+          priceLineVisible: false,
+          crosshairMarkerVisible: false,
+          pointMarkersVisible: false,
+          autoscaleInfoProvider: () => null,
+        })
+      );
       const серииПлотностей = [0, 1].map(() =>
         chart.addSeries(LineSeries, {
           color: "#c084fc",
@@ -1324,6 +1338,25 @@ export function Терминал({
             { time: конец, value: у.price },
           ]);
         }
+        const наклоны = найтиНаклонныеУровни(
+          бары.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
+          2
+        );
+        for (let i = 0; i < 2; i += 1) {
+          const н = наклоны[i];
+          const серия = серииНаклонов[i];
+          if (!н || !конец || н.t0 >= Number(конец)) {
+            серия.setData([]);
+            continue;
+          }
+          серия.applyOptions({
+            color: н.kind === "high" ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)",
+          });
+          серия.setData([
+            { time: н.t0 as UTC, value: н.p0 },
+            { time: конец, value: н.ценаНаКонце },
+          ]);
+        }
       };
 
       let текущиеПлотности: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[] = [];
@@ -1354,8 +1387,22 @@ export function Терминал({
         const топ = (вКадре.length ? вКадре : текущиеПлотности).slice(0, 2);
         const объёмПоВремени = new Map(рядОбъёма.map((в) => [Number(в.time), в.value]));
         const барыСОб = бары.map((б) => ({ ...б, volume: объёмПоВремени.get(Number(б.time)) ?? 0 }));
-        const итог = разобратьКартину(барыСОб, текущиеПлотности, памятьПлотности.current, найтиЛокальныеУровни(бары, 4), ценаRef.current, свежийСтакан);
+        const наклоны = найтиНаклонныеУровни(
+          бары.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
+          2
+        );
+        const итог = разобратьКартину(
+          барыСОб,
+          текущиеПлотности,
+          памятьПлотности.current,
+          найтиЛокальныеУровни(бары, 4),
+          ценаRef.current,
+          свежийСтакан,
+          наклоны,
+          { символ: монета.символ }
+        );
         if (свежийСтакан) памятьПлотности.current = итог.память;
+        if (итог.лог) отправитьЛогМозга(итог.лог);
         setКартина((было) => (было?.текст === итог.текст && было.тон === итог.тон && было.показывать === итог.показывать ? было : итог));
         if (слойПодписей) слойПодписей.replaceChildren();
         for (const серия of серииПлотностей) серия.setData([]);
@@ -1468,7 +1515,20 @@ export function Терминал({
         картинаТаймер = сейчас;
         const данные = свечи.data() as БарУровня[];
         const барыКартины = данные.length ? данные : рядСвечей;
-        const итог = разобратьКартину(барыКартины, текущиеПлотности, памятьПлотности.current, найтиЛокальныеУровни(барыКартины, 4), ценаRef.current, false);
+        const итог = разобратьКартину(
+          барыКартины,
+          текущиеПлотности,
+          памятьПлотности.current,
+          найтиЛокальныеУровни(барыКартины, 4),
+          ценаRef.current,
+          false,
+          найтиНаклонныеУровни(
+            барыКартины.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
+            2
+          ),
+          { символ: монета.символ }
+        );
+        if (итог.лог) отправитьЛогМозга(итог.лог);
         setКартина((было) => (было?.текст === итог.текст && было.тон === итог.тон && было.показывать === итог.показывать ? было : итог));
       };
       свечи.subscribeDataChanged((scope) => {
