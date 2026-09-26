@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { разобратьКартину, type КартинаПробоя, type ПамятьПлотности } from "./картина";
 import { отправитьЛогМозга } from "./мозг-лог";
-import { найтиНаклонныеУровни } from "@/библиотека/наклоны";
+import { найтиНаклонныеУровни, точкиНаклона } from "@/библиотека/наклоны";
 
 type Режим = "demo" | "live";
 type Таймфрейм = "1m" | "5m" | "15m" | "1h";
@@ -1345,17 +1345,22 @@ export function Терминал({
         for (let i = 0; i < 2; i += 1) {
           const н = наклоны[i];
           const серия = серииНаклонов[i];
-          if (!н || !конец || н.t0 >= Number(конец)) {
+          if (!н) {
+            серия.setData([]);
+            continue;
+          }
+          const точки = точкиНаклона(
+            н,
+            бары.map((б) => ({ time: Number(б.time) }))
+          );
+          if (точки.length < 2) {
             серия.setData([]);
             continue;
           }
           серия.applyOptions({
             color: н.kind === "high" ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)",
           });
-          серия.setData([
-            { time: н.t0 as UTC, value: н.p0 },
-            { time: конец, value: н.ценаНаКонце },
-          ]);
+          серия.setData(точки.map((т) => ({ time: т.time as UTC, value: т.value })));
         }
       };
 

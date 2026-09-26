@@ -20,6 +20,22 @@ export type НаклонныйУровень = {
   пробит: boolean;
 };
 
+/** Точки линии: от первой вершины (i0) до актуальной свечи включительно. */
+export function точкиНаклона(
+  н: НаклонныйУровень,
+  бары: { time: number | string }[]
+): { time: number; value: number }[] {
+  if (!бары.length || н.i0 < 0 || н.i0 >= бары.length) return [];
+  const out: { time: number; value: number }[] = [];
+  for (let i = н.i0; i < бары.length; i += 1) {
+    const сырое = Number(бары[i].time);
+    if (!(сырое > 0)) continue;
+    const time = сырое > 10_000_000_000 ? Math.floor(сырое / 1000) : Math.floor(сырое);
+    out.push({ time, value: н.p0 + н.slope * (i - н.i0) });
+  }
+  return out;
+}
+
 type Свинг = { i: number; time: number; price: number; kind: "high" | "low" };
 
 function atr(бары: БарНаклона[]): number {
@@ -160,6 +176,9 @@ export function найтиНаклонныеУровни(бары: БарНак�
         if (!сПравильнойСтороны && пробит) continue; // мёртвая линия — не в мозг и не в топ отрисовки
 
         const свежесть = п1.i / lastI;
+        // Не тянем линию «через весь график»: якорь — не раньше ~120 баров.
+        if (п0.i < lastI - 120) continue;
+
         const балл =
           касания * 2.4 +
           Math.min(3, касанияБарами) * 0.55 +
@@ -167,7 +186,9 @@ export function найтиНаклонныеУровни(бары: БарНак�
           свежесть * 2.0 +
           (дист < 1.0 ? (1.0 - дист) * 1.8 : 0) -
           Math.min(1.5, Math.abs(slope) / (ход + 1e-12) * 0.2) +
-          (сПравильнойСтороны ? 1.2 : -2);
+          (сПравильнойСтороны ? 1.2 : -2) +
+          // Чем ближе первая вершина к «сейчас» — тем лучше для скальпа.
+          Math.max(0, 1.2 - (lastI - п0.i) / 100);
 
         кандидаты.push({
           kind,
