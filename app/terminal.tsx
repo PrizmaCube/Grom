@@ -1,9 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { разобратьКартину, type КартинаПробоя, type ПамятьПлотности } from "./картина";
+import { разобратьКартину, type КартинаПробоя, type ПамятьПлотности, type ПланВхода } from "./картина";
 import { отправитьЛогМозга } from "./мозг-лог";
+import {
+  выполнитьАвтовход,
+  загрузитьАвтовход,
+  задатьАвтовход,
+  АВТО_ДОЛЯ_БАЛАНСА,
+  АВТО_ПЛЕЧО,
+  АВТО_МАКС_ПОЗИЦИЙ,
+} from "./автовход";
 import { найтиНаклонныеУровни, точкиНаклона } from "@/библиотека/наклоны";
+
+/** Автовход Digash — общая логика в ./автовход.ts */
 
 type Режим = "demo" | "live";
 type Таймфрейм = "1m" | "5m" | "15m" | "1h";
@@ -405,6 +415,7 @@ export function Терминал({
   стартСвечи = [],
   стартОбъём = [],
   плотности = [],
+  доступноUsdt = 0,
 }: {
   монета: МонетаТерминала;
   режим: Режим;
@@ -419,6 +430,8 @@ export function Терминал({
   стартСвечи?: { time: number; open: number; high: number; low: number; close: number }[];
   стартОбъём?: { time: number; value: number; color?: string }[];
   плотности?: { цена: number; объёмUsdt: number }[];
+  /** Доступный USDT счёта — для автовхода 10% × плечо. */
+  доступноUsdt?: number;
 }) {
   const холст = useRef<HTMLDivElement>(null);
   const chartRef = useRef<import("lightweight-charts").IChartApi | null>(null);
@@ -461,9 +474,16 @@ export function Терминал({
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
   const [база12, setБаза12] = useState<number | null>(null);
   const [остатокСвечи, setОстатокСвечи] = useState(() => остатокДоСвечи(таймфрейм));
+  const [автовход, setАвтовход] = useState(true);
+  const [автоСтатус, setАвтоСтатус] = useState("");
   const памятьПлотности = useRef<ПамятьПлотности | null>(null);
   const плотностиRef = useRef(плотности);
   const нарисоватьПлотностиRef = useRef<((п?: { цена: number; объёмUsdt: number }[]) => void) | null>(null);
+  const доступноRef = useRef(доступноUsdt);
+  const автовходВклRef = useRef(true);
+  const автовходШлём = useRef(false);
+  const автовходКлюч = useRef("");
+  const автовходВремя = useRef(0);
   const имя = монета.символ.replace("-USDT", "");
   const изм12 = база12 && монета.цена > 0 ? ((монета.цена - база12) / база12) * 100 : null;
   const позиция = позиции[0] ?? null;
@@ -476,6 +496,8 @@ export function Терминал({
   входRef.current = вход;
   плотностиRef.current = плотности;
   ценаRef.current = монета.цена;
+  доступноRef.current = доступноUsdt;
+  автовходВклRef.current = автовход;
 
   const сохранитьПлан = useCallback(
     (tp: number, sl: number) => {
@@ -891,6 +913,75 @@ export function Терминал({
     },
     [действие, монета.символ]
   );
+
+  const округлитьЦену = useCallback((цена: number) => {
+    const спека = спекаRef.current;
+    const шаг = спека.шагЦены || 10 ** -Math.max(0, спека.точностьЦены || 6);
+    return округлить(цена, шаг);
+  }, []);
+
+  /** Автовход Digash через общий модуль (сетка + терминал). */
+  const попробоватьАвтовход = useCallback(
+    async (план: ПланВхода, входPct: number) => {
+      if (!автовходВклRef.current || автовходШлём.current) return;
+      автовходШлём.current = true;
+      try {
+        const занят =
+          позицииRef.current.some((п) => п.колво) ||
+          ордераRef.current.some((о) => {
+            const р = рольОрдера(о);
+            return р === "лимит" || р === "стоп" || /^MARKET$/i.test(о.тип);
+          });
+        const рез = await выполнитьАвтовход({
+          символ: монета.символ,
+          режим,
+          цена: ценаRef.current,
+          план,
+          входPct,
+          доступноUsdt: доступноRef.current,
+          открытыхПозиций: занят ? 1 : 0,
+          занятСимвол: занят,
+          dual: dualRef.current,
+        });
+        setАвтоСтатус(рез.причина);
+        if (рез.ок) {
+          setПлечо(АВТО_ПЛЕЧО);
+          плечоRef.current = АВТО_ПЛЕЧО;
+          setВход(план.вверх ? "LONG" : "SHORT");
+          входRef.current = план.вверх ? "LONG" : "SHORT";
+          const sl = округлитьЦену(план.sl);
+          const tp = округлитьЦену(план.tp);
+          сохранитьПлан(tp, sl);
+          setОшибка(`авто ${план.вверх ? "LONG" : "SHORT"} ${входPct}% · ${план.сценарий}`);
+          await снимок();
+          onСчёт?.();
+        } else if (!/кулдаун|уже шлём|символ занят|макс/.test(рез.причина)) {
+          setОшибка(`авто: ${рез.причина}`);
+        }
+      } finally {
+        автовходШлём.current = false;
+      }
+    },
+    [монета.символ, onСчёт, округлитьЦену, режим, сохранитьПлан, снимок]
+  );
+
+  useEffect(() => {
+    setАвтовход(загрузитьАвтовход());
+  }, []);
+
+  // Сброс ключа автовхода когда позиция закрыта — можно снова ловить сигнал.
+  useEffect(() => {
+    if (позиции.some((п) => п.колво)) return;
+    автовходКлюч.current = "";
+  }, [позиции]);
+
+  // Мозг сказал ВХОД → рынок + план SL/TP.
+  useEffect(() => {
+    if (!автовход) return;
+    if (!картина?.входЕсть || !картина.план) return;
+    const план = картина.план;
+    void попробоватьАвтовход(план, картина.входPct ?? план.уверенность);
+  }, [картина, автовход, попробоватьАвтовход]);
 
   const отправитьЗамену = useCallback(
     (id: string, цена: number) => {
@@ -1920,6 +2011,28 @@ export function Терминал({
                 }}
               />
             </label>
+            <button
+              type="button"
+              className="терминал-кнопка"
+              data-on={автовход ? "true" : "false"}
+              title={
+                автовход
+                  ? `Digash автовход: ${(АВТО_ДОЛЯ_БАЛАНСА * 100).toFixed(0)}% баланса ×${АВТО_ПЛЕЧО}, макс ${АВТО_МАКС_ПОЗИЦИЙ} поз. ${автоСтатус || "ждём пробой"}`
+                  : "Автовход выключен"
+              }
+              onClick={() => {
+                setАвтовход((в) => {
+                  const след = !в;
+                  автовходВклRef.current = след;
+                  задатьАвтовход(след);
+                  if (!след) setАвтоСтатус("выкл");
+                  else setАвтоСтатус("ждём вердикт");
+                  return след;
+                });
+              }}
+            >
+              {автовход ? "авто" : "ручн"}
+            </button>
             <button className="терминал-кнопка" disabled={занято || ордера.length === 0} onClick={() => void отменитьВсе()}>
               Отмена
             </button>
@@ -1938,6 +2051,7 @@ export function Терминал({
             }
           >
             {картина.текст}
+            {автовход ? <span className="картина-авто"> · авто{автоСтатус ? ` · ${автоСтатус}` : ""}</span> : null}
           </div>
         ) : null}
       </header>
@@ -1949,7 +2063,7 @@ export function Терминал({
         <aside className="терминал-боковая">
           {позиции.length === 0 ? (
             <div className="терминал-карточка text-xs text-slate-500">
-              ЛКМ по кругу: лимитка → tp → sl. Можно тянуть линии. Отмена входа снимает TP/SL. Ctrl+ЛКМ / Shift+ЛКМ — сразу TP/SL.
+              Авто: 10% баланса × плечо 10 по вердикту мозга (кнопка «авто»). Вручную: ЛКМ лимитка → tp → sl.
             </div>
           ) : (
             позиции.map((п) => {

@@ -4,18 +4,25 @@ import path from "path";
 
 export const dynamic = "force-dynamic";
 
-const ФАЙЛ = path.join(process.cwd(), "данные", "мозг.jsonl");
+const ФАЙЛЫ = {
+  мозг: path.join(process.cwd(), "данные", "мозг.jsonl"),
+  авто: path.join(process.cwd(), "данные", "авто.jsonl"),
+} as const;
 const МАКС_БАЙТ = 4 * 1024 * 1024;
 
-function ротацияЕслиНадо() {
+function файлЗапроса(запрос: NextRequest): string {
+  return запрос.nextUrl.searchParams.get("файл") === "авто" ? ФАЙЛЫ.авто : ФАЙЛЫ.мозг;
+}
+
+function ротацияЕслиНадо(файл: string) {
   try {
-    if (!fs.existsSync(ФАЙЛ)) return;
-    const стат = fs.statSync(ФАЙЛ);
+    if (!fs.existsSync(файл)) return;
+    const стат = fs.statSync(файл);
     if (стат.size < МАКС_БАЙТ) return;
-    const текст = fs.readFileSync(ФАЙЛ, "utf8");
+    const текст = fs.readFileSync(файл, "utf8");
     const строки = текст.split("\n").filter(Boolean);
     const хвост = строки.slice(-Math.floor(строки.length / 2));
-    fs.writeFileSync(ФАЙЛ, хвост.join("\n") + "\n", "utf8");
+    fs.writeFileSync(файл, хвост.join("\n") + "\n", "utf8");
   } catch {
     /* ignore */
   }
@@ -27,10 +34,11 @@ export async function POST(запрос: NextRequest) {
     if (!тело || typeof тело !== "object") {
       return NextResponse.json({ ошибка: "пустой лог" }, { status: 400 });
     }
-    const папка = path.dirname(ФАЙЛ);
+    const файл = файлЗапроса(запрос);
+    const папка = path.dirname(файл);
     if (!fs.existsSync(папка)) fs.mkdirSync(папка, { recursive: true });
-    ротацияЕслиНадо();
-    fs.appendFileSync(ФАЙЛ, `${JSON.stringify(тело)}\n`, "utf8");
+    ротацияЕслиНадо(файл);
+    fs.appendFileSync(файл, `${JSON.stringify(тело)}\n`, "utf8");
     return NextResponse.json({ ок: true });
   } catch (ошибка) {
     const сообщение = ошибка instanceof Error ? ошибка.message : "лог ошибка";
@@ -40,9 +48,10 @@ export async function POST(запрос: NextRequest) {
 
 export async function GET(запрос: NextRequest) {
   const лимит = Math.min(500, Math.max(1, Number(запрос.nextUrl.searchParams.get("лимит") ?? 80)));
+  const файл = файлЗапроса(запрос);
   try {
-    if (!fs.existsSync(ФАЙЛ)) return NextResponse.json({ строки: [] });
-    const текст = fs.readFileSync(ФАЙЛ, "utf8");
+    if (!fs.existsSync(файл)) return NextResponse.json({ строки: [] });
+    const текст = fs.readFileSync(файл, "utf8");
     const строки = текст
       .split("\n")
       .filter(Boolean)

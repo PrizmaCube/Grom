@@ -76,6 +76,37 @@ export async function POST(запрос: NextRequest) {
       const данные = await выставитьОрдер(режим, параметры);
       return NextResponse.json({ ок: true, ордер: данные });
     }
+    if (действие === "рынок") {
+      const quantity = Number(тело.колво);
+      if (!(quantity > 0)) {
+        return NextResponse.json({ ошибка: "Нужно количество для рыночного входа" }, { status: 400 });
+      }
+      const параметры: Record<string, unknown> = {
+        symbol: символ,
+        side: тело.сторона,
+        positionSide: тело.позиция,
+        type: "MARKET",
+        quantity,
+      };
+      const sl = Number(тело.sl);
+      const tp = Number(тело.tp);
+      if (sl > 0) {
+        параметры.stopLoss = {
+          type: "STOP_MARKET",
+          stopPrice: sl,
+          workingType: "CONTRACT_PRICE",
+        };
+      }
+      if (tp > 0) {
+        параметры.takeProfit = {
+          type: "TAKE_PROFIT_MARKET",
+          stopPrice: tp,
+          workingType: "CONTRACT_PRICE",
+        };
+      }
+      const данные = await выставитьОрдер(режим, параметры);
+      return NextResponse.json({ ок: true, ордер: данные });
+    }
     if (действие === "стоп") {
       const stopPrice = Number(тело.цена);
       const quantity = Number(тело.колво);
