@@ -8,6 +8,7 @@ import {
   переставитьОрдер,
   снимокСчёта,
   снимокТорговли,
+  ценыИсполнения,
 } from "@/библиотека/биржа";
 
 const СИМВОЛ = /^[A-Z0-9]{2,15}-USDT$/;
@@ -28,6 +29,9 @@ export async function GET(запрос: NextRequest) {
     }
     if (!СИМВОЛ.test(символ)) {
       return NextResponse.json({ ошибка: "Неверный символ" }, { status: 400 });
+    }
+    if (запрос.nextUrl.searchParams.get("цена") === "1") {
+      return NextResponse.json(await ценыИсполнения(режим, символ));
     }
     const снимок = await снимокТорговли(режим, символ);
     return NextResponse.json(снимок);

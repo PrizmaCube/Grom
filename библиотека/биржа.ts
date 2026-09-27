@@ -1108,6 +1108,25 @@ export async function историяСделок(режим: Режим, _зап
   return сделки;
 }
 
+async function последняяЦена(база: string, символ: string): Promise<number> {
+  const ответ = await fetch(`${база}/openApi/swap/v2/quote/ticker?symbol=${символ}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000),
+  });
+  const json = jsonБиржи(await ответ.text());
+  const данные = (json.data ?? {}) as Record<string, unknown>;
+  return число(данные.lastPrice);
+}
+
+/** Цена там, где реально исполнится ордер, и цена рынка, по которому смотрит мозг (live). */
+export async function ценыИсполнения(режим: Режим, символ: string): Promise<{ исполнение: number; рынок: number }> {
+  const [исполнение, рынок] = await Promise.all([
+    последняяЦена(БАЗЫ[режим].rest[0], символ),
+    режим === "live" ? Promise.resolve(0) : последняяЦена(БАЗЫ.live.rest[0], символ),
+  ]);
+  return { исполнение, рынок: рынок || исполнение };
+}
+
 export type ИтогPnl = {
   /** PnL закрытых сделок (движение цены). */
   реализовано: number;

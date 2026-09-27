@@ -564,7 +564,7 @@ export function разобратьКартину(
     const long = сценарий === "отскок" ? !вверх : вверх; // отскок = против подхода к уровню
     const зазорSl = Math.max(atr * 0.25, цена * 0.0008);
     const зазорTp = Math.max(atr * 0.12, цена * 0.0004);
-    const минСтоп = Math.max(atr * 0.2, цена * 0.001);
+    const минСтоп = Math.max(atr * 0.2, цена * 0.003);
 
     let якорьSl: ПланВхода["якорьSl"] = "уровень";
     let sl: number;
