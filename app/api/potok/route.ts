@@ -32,7 +32,7 @@ export async function GET(запрос: NextRequest) {
     .slice(0, 40);
   const listenKey = запрос.nextUrl.searchParams.get("listenKey") ?? "";
   const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
-  const адрес = listenKey ? `${адресПотока(режим)}?listenKey=${encodeURIComponent(listenKey)}` : адресПотока("live");
+  const адрес = listenKey ? `${адресПотока(режим)}?listenKey=${encodeURIComponent(listenKey)}` : адресПотока(режим);
 
   const поток = new ReadableStream({
     start(controller) {
