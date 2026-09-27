@@ -403,9 +403,23 @@ async function torg(режим: Режим, тело: Record<string, unknown>) {
   return json;
 }
 
+/** Спека монеты почти не меняется, а снимок торговли — несколько подписанных запросов (лимит частоты BingX). */
+const кэшСпеки = new Map<string, { время: number; значение: { спека: Спека; dual: boolean } }>();
+const СПЕКА_ЖИВЁТ_МС = 10 * 60_000;
+
 async function взятьСпеку(режим: Режим, символ: string): Promise<{ спека: Спека; dual: boolean }> {
+  const ключ = `${режим}:${символ}`;
+  const кэш = кэшСпеки.get(ключ);
+  if (кэш && Date.now() - кэш.время < СПЕКА_ЖИВЁТ_МС) return кэш.значение;
+  const значение = await загрузитьСпеку(режим, символ);
+  if (значение.спека.шагЦены > 0) кэшСпеки.set(ключ, { время: Date.now(), значение });
+  return значение;
+}
+
+async function загрузитьСпеку(режим: Режим, символ: string): Promise<{ спека: Спека; dual: boolean }> {
   const ответ = await fetch(`/api/torg?режим=${режим}&символ=${символ}`, { cache: "no-store" });
   const json = await ответ.json();
+  if (json.ошибка) throw new Error(String(json.ошибка));
   const сырая = (json.спека ?? {}) as Record<string, number>;
   return {
     dual: Boolean(json.dual),

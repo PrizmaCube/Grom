@@ -1454,7 +1454,7 @@ export default function Страница() {
   const [режим, setРежим] = useState<Режим>("demo");
   const [рынок, setРынок] = useState<Монета[]>([]);
   const [тф, setТф] = useState<Record<string, Таймфрейм>>({});
-  const [баланс, setБаланс] = useState({ эквити: 0, доступно: 0, нереализовано: 0, кошелёк: 0, вДеле: 0 });
+  const [баланс, setБаланс] = useState({ эквити: 0, доступно: 0, нереализовано: 0, кошелёк: 0, вДеле: 0, устарело: "" });
   const [итогPnl, setИтогPnl] = useState<{ реализовано: number; комиссии: number; фандинг: number; итого: number; сделок: number; с: number } | null>(null);
   const балансДебаунс = useRef(0);
   const [автовходВкл, setАвтовходВкл] = useState(true);
@@ -1653,13 +1653,20 @@ export default function Страница() {
     try {
       const ответ = await fetch(`/api/balans?режим=${текущийРежим}`, { cache: "no-store" });
       const json = await ответ.json();
-      if (json.ошибка) return;
+      if (json.ошибка) {
+        // Биржа на паузе и запаса нет — оставляем что было, но показываем причину.
+        setБаланс((был) => ({ ...был, устарело: String(json.ошибка) }));
+        return;
+      }
       setБаланс({
         эквити: Number(json.эквити ?? 0),
         доступно: Number(json.доступно ?? 0),
         нереализовано: Number(json.нереализовано ?? 0),
         кошелёк: Number(json.баланс ?? 0),
         вДеле: Number(json.вДеле ?? 0),
+        устарело: json.устарело
+          ? `биржа на паузе, показан баланс на ${new Date(Number(json.время)).toLocaleTimeString("ru-RU")}`
+          : "",
       });
     } catch (ошибка) {
       console.error("[фронт] баланс:", ошибка);
@@ -2151,6 +2158,7 @@ export default function Страница() {
   const pnlИстории = сделки.reduce((сумма, с) => сумма + чистыйPnl(с), 0);
   const pnlПоказать = итогPnl ? итогPnl.итого : историяГрузим && !сделки.length ? null : pnlИстории;
   const подсказкаСчёта = [
+    ...(баланс.устарело ? [`⚠ ${баланс.устарело}`] : []),
     `Эквити ${форматЧисла(баланс.эквити)} = кошелёк ${баланс.кошелёк.toFixed(2)} + нереализовано ${форматPnl(баланс.нереализовано)}`,
     `В позициях (маржа) ${баланс.вДеле.toFixed(2)} · доступно ${баланс.доступно.toFixed(2)}`,
     итогPnl
@@ -2266,7 +2274,10 @@ export default function Страница() {
           />
           <История сделки={сделки} грузим={историяГрузим} ошибка={историяОшибка} />
           <div className="шапка-счёт числа" title={подсказкаСчёта}>
-            <span><em>Баланс</em> <b>{форматЧисла(баланс.эквити)}</b></span>
+            <span>
+              <em>Баланс</em> <b>{форматЧисла(баланс.эквити)}</b>
+              {баланс.устарело ? <em className="text-amber-400"> ⏸</em> : null}
+            </span>
             <span className="шапка-черта" aria-hidden="true" />
             <span>
               <em>Нереал</em>{" "}
