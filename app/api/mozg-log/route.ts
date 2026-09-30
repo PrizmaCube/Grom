@@ -8,7 +8,8 @@ const ФАЙЛЫ = {
   мозг: path.join(process.cwd(), "данные", "мозг.jsonl"),
   авто: path.join(process.cwd(), "данные", "авто.jsonl"),
 } as const;
-const МАКС_БАЙТ = 4 * 1024 * 1024;
+const МАКС_БАЙТ = 8 * 1024 * 1024;
+const АРХИВОВ = 3;
 
 function файлЗапроса(запрос: NextRequest): string {
   return запрос.nextUrl.searchParams.get("файл") === "авто" ? ФАЙЛЫ.авто : ФАЙЛЫ.мозг;
@@ -19,10 +20,13 @@ function ротацияЕслиНадо(файл: string) {
     if (!fs.existsSync(файл)) return;
     const стат = fs.statSync(файл);
     if (стат.size < МАКС_БАЙТ) return;
-    const текст = fs.readFileSync(файл, "utf8");
-    const строки = текст.split("\n").filter(Boolean);
-    const хвост = строки.slice(-Math.floor(строки.length / 2));
-    fs.writeFileSync(файл, хвост.join("\n") + "\n", "utf8");
+    // мозг.jsonl → мозг.1.jsonl → мозг.2.jsonl …: история разбора сделок не теряется при ротации.
+    const архив = (н: number) => файл.replace(/\.jsonl$/, `.${н}.jsonl`);
+    if (fs.existsSync(архив(АРХИВОВ))) fs.unlinkSync(архив(АРХИВОВ));
+    for (let н = АРХИВОВ - 1; н >= 1; н--) {
+      if (fs.existsSync(архив(н))) fs.renameSync(архив(н), архив(н + 1));
+    }
+    fs.renameSync(файл, архив(1));
   } catch {
     /* ignore */
   }

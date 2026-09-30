@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  нормализоватьРежим,
   отобратьРынок,
   прочитатьСохранённыйТоп,
   сохранитьТоп,
@@ -17,7 +16,7 @@ function отдать(пакет: { монеты: { символ: string; ико
 }
 
 export async function GET(запрос: NextRequest) {
-  const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
+  void запрос;
   const сохранённый = прочитатьСохранённыйТоп();
   const пора = топНужноОбновить(сохранённый);
 
@@ -26,7 +25,7 @@ export async function GET(запрос: NextRequest) {
   }
 
   try {
-    const данные = await отобратьРынок(режим);
+    const данные = await отобратьРынок("live");
     const пакет = сохранитьТоп(данные);
     return отдать(пакет);
   } catch (ошибка) {

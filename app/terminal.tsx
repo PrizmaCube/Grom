@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { разобратьКартину, type КартинаПробоя, type ПамятьПлотности, type ПланВхода } from "./картина";
-import { отправитьЛогМозга } from "./мозг-лог";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as PointerEventReact, type RefObject } from "react";
+import { type КартинаПробоя, type ПланВхода } from "./картина";
+import { НАКЛОНОВ_НА_ГРАФИКЕ, ОКНО_МОЗГА, думать, мозгВедёт, подключитьМозг } from "./мозг";
+import { ПРОБИТЫЕ_ГОРИЗОНТ_ATR, найтиЛокальныеУровни } from "./уровни";
 import {
   выполнитьАвтовход,
   загрузитьАвтовход,
@@ -13,6 +14,18 @@ import {
   АВТО_МАКС_ПОЗИЦИЙ,
 } from "./автовход";
 import { найтиНаклонныеУровни, точкиНаклона } from "@/библиотека/наклоны";
+import { ЛинейкаГрафика } from "./линейка";
+import { СтаканТерминала, type РаскладкаСтакана } from "./стакан-терминала";
+
+const РАСКЛАДКИ: { значение: РаскладкаСтакана; подпись: string }[] = [
+  { значение: "справа", подпись: "стакан справа" },
+  { значение: "слева", подпись: "стакан слева" },
+  { значение: "снизу", подпись: "стакан снизу" },
+  { значение: "сверху", подпись: "стакан сверху" },
+  { значение: "скрыт", подпись: "без стакана" },
+];
+const КЛЮЧ_РАСКЛАДКИ = "терминал-стакан";
+const СЕКУНД_ТФ: Record<string, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600 };
 
 /** Автовход Digash — общая логика в ./автовход.ts */
 
@@ -219,106 +232,6 @@ function писатьВид(символ: string, тф: string, вид: { spacin
 
 type БарУровня = { time: UTC; open: number; high: number; low: number; close: number };
 
-function среднийХод(бары: БарУровня[]): number {
-  if (бары.length < 3) return 0;
-  const хвост = бары.slice(-Math.min(бары.length - 1, 48));
-  let сумма = 0;
-  for (let i = 1; i < хвост.length; i += 1) {
-    const пр = хвост[i - 1];
-    const б = хвост[i];
-    сумма += Math.max(б.high - б.low, Math.abs(б.high - пр.close), Math.abs(б.low - пр.close));
-  }
-  return сумма / (хвост.length - 1);
-}
-
-function найтиЛокальныеУровни(бары: БарУровня[], лимит = 4): { time: UTC; price: number; kind: "high" | "low" }[] {
-  const n = бары.length;
-  if (n < 24) return [];
-  const atr = среднийХод(бары);
-  if (!(atr > 0)) return [];
-  const период = 5;
-  const допуск = atr * 0.4;
-  const минВыступ = atr * 0.55;
-  const конецПодтв = n - 1 - период;
-  if (конецПодтв <= период) return [];
-  type Кандидат = { i: number; time: UTC; price: number; kind: "high" | "low"; выступ: number };
-  const сырые: Кандидат[] = [];
-  for (let i = период; i <= конецПодтв; i += 1) {
-    let хай = true;
-    let лой = true;
-    let пол = бары[i].low;
-    let потолок = бары[i].high;
-    for (let k = i - период; k <= i + период; k += 1) {
-      if (k === i) continue;
-      if (k < i) {
-        if (бары[k].high > бары[i].high) хай = false;
-        if (бары[k].low < бары[i].low) лой = false;
-      } else {
-        if (бары[k].high >= бары[i].high) хай = false;
-        if (бары[k].low <= бары[i].low) лой = false;
-      }
-      if (бары[k].low < пол) пол = бары[k].low;
-      if (бары[k].high > потолок) потолок = бары[k].high;
-    }
-    if (хай && бары[i].high - пол >= минВыступ) сырые.push({ i, time: бары[i].time, price: бары[i].high, kind: "high", выступ: бары[i].high - пол });
-    if (лой && потолок - бары[i].low >= минВыступ) сырые.push({ i, time: бары[i].time, price: бары[i].low, kind: "low", выступ: потолок - бары[i].low });
-  }
-  type Кластер = Кандидат & { касания: number; пробит: boolean; балл: number };
-  const кластеры: Кластер[] = [];
-  сырые.sort((a, b) => a.i - b.i);
-  for (const э of сырые) {
-    const рядом = кластеры.find((к) => к.kind === э.kind && Math.abs(к.price - э.price) <= допуск);
-    if (!рядом) кластеры.push({ ...э, касания: 1, пробит: false, балл: 0 });
-    else if (э.выступ > рядом.выступ) {
-      рядом.i = э.i;
-      рядом.time = э.time;
-      рядом.price = э.price;
-      рядом.выступ = э.выступ;
-    }
-  }
-  const цена = бары[n - 1].close;
-  const хвост = бары.slice(-80);
-  const maxHigh = Math.max(...хвост.map((б) => б.high));
-  const minLow = Math.min(...хвост.map((б) => б.low));
-  for (const к of кластеры) {
-    let касания = 1;
-    let сквозь = 0;
-    for (let i = к.i + период + 1; i < n; i += 1) {
-      if (к.kind === "high" && бары[i].high >= к.price - допуск && бары[i].high <= к.price + допуск) касания += 1;
-      if (к.kind === "low" && бары[i].low <= к.price + допуск && бары[i].low >= к.price - допуск) касания += 1;
-      if (к.kind === "high" && бары[i].close > к.price + допуск) сквозь += 1;
-      if (к.kind === "low" && бары[i].close < к.price - допуск) сквозь += 1;
-    }
-    к.касания = Math.max(1, касания);
-    к.пробит = сквозь >= 3;
-    const дистанция = Math.abs(к.price - цена) / atr;
-    к.балл =
-      (к.выступ / atr) * 2.1 +
-      к.касания * 1.2 +
-      (к.пробит ? -1.6 : 0.8) +
-      (к.i / n) * 1.7 +
-      (дистанция < 10 ? (10 - дистанция) * 0.22 : 0) +
-      ((к.kind === "high" && к.price >= maxHigh - допуск) || (к.kind === "low" && к.price <= minLow + допуск) ? 0.9 : 0);
-  }
-  кластеры.sort((a, b) => b.балл - a.балл);
-  const локальные = кластеры.filter((к) => Math.abs(к.price - цена) <= atr * 5.5);
-  const пул = локальные.length >= 2 ? локальные : кластеры;
-  const минДистанция = Math.max(допуск * 2, atr * 0.55);
-  const взять = (список: Кластер[], сколько: number, уже: Кластер[]) => {
-    const out: Кластер[] = [];
-    for (const к of список) {
-      if (out.length >= сколько) break;
-      if ([...уже, ...out].some((v) => Math.abs(v.price - к.price) < минДистанция)) continue;
-      out.push(к);
-    }
-    return out;
-  };
-  const сопротивления = взять(пул.filter((к) => к.kind === "high" && к.price > цена), 2, []);
-  const поддержки = взять(пул.filter((к) => к.kind === "low" && к.price < цена), 2, сопротивления);
-  let выбранные = [...сопротивления, ...поддержки];
-  if (выбранные.length < лимит) выбранные = [...выбранные, ...взять(пул, лимит - выбранные.length, выбранные)];
-  return выбранные.slice(0, лимит).map((к) => ({ time: к.time, price: к.price, kind: к.kind }));
-}
 
 export function рольОрдера(
   ордер: { тип: string; сторона?: string; позиция?: string },
@@ -484,7 +397,52 @@ export function Терминал({
   const [остатокСвечи, setОстатокСвечи] = useState(() => остатокДоСвечи(таймфрейм));
   const [автовход, setАвтовход] = useState(true);
   const [автоСтатус, setАвтоСтатус] = useState("");
-  const памятьПлотности = useRef<ПамятьПлотности | null>(null);
+  const [раскладка, setРаскладка] = useState<РаскладкаСтакана>("справа");
+  const [линейка, setЛинейка] = useState(false);
+  /** Ширина стакана сбоку и высота сверху/снизу, px — тянется за край. */
+  const [размерСтакана, setРазмерСтакана] = useState({ бок: 340, низ: 260 });
+  const рабочаяRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const сохранённая = window.localStorage.getItem(КЛЮЧ_РАСКЛАДКИ) as РаскладкаСтакана | null;
+    if (сохранённая && РАСКЛАДКИ.some((р) => р.значение === сохранённая)) setРаскладка(сохранённая);
+    try {
+      const размер = JSON.parse(window.localStorage.getItem(`${КЛЮЧ_РАСКЛАДКИ}-размер`) ?? "null") as { бок?: number; низ?: number } | null;
+      if (размер) setРазмерСтакана((б) => ({ бок: Number(размер.бок) || б.бок, низ: Number(размер.низ) || б.низ }));
+    } catch {
+      /* битый ключ */
+    }
+  }, []);
+  const тянутьКрай = (e: PointerEventReact<HTMLDivElement>) => {
+    const узел = рабочаяRef.current;
+    if (!узел || e.button !== 0) return;
+    e.preventDefault();
+    const сбоку = раскладка === "справа" || раскладка === "слева";
+    const знак = раскладка === "справа" || раскладка === "снизу" ? -1 : 1;
+    const старт = сбоку ? e.clientX : e.clientY;
+    const было = сбоку ? размерСтакана.бок : размерСтакана.низ;
+    const рамка = узел.getBoundingClientRect();
+    const максимум = (сбоку ? рамка.width : рамка.height) - 160;
+    let итог = размерСтакана;
+    const ход = (ev: PointerEvent) => {
+      const сдвиг = ((сбоку ? ev.clientX : ev.clientY) - старт) * знак;
+      const значение = Math.round(Math.max(сбоку ? 200 : 120, Math.min(максимум, было + сдвиг)));
+      итог = сбоку ? { ...размерСтакана, бок: значение } : { ...размерСтакана, низ: значение };
+      setРазмерСтакана(итог);
+    };
+    const конец = () => {
+      window.removeEventListener("pointermove", ход);
+      window.removeEventListener("pointerup", конец);
+      document.body.style.cursor = "";
+      window.localStorage.setItem(`${КЛЮЧ_РАСКЛАДКИ}-размер`, JSON.stringify(итог));
+    };
+    document.body.style.cursor = сбоку ? "col-resize" : "row-resize";
+    window.addEventListener("pointermove", ход);
+    window.addEventListener("pointerup", конец);
+  };
+  const шкалаСтакана = useRef<((цена: number) => number | null) | null>((цена: number) => {
+    const y = свечиRef.current?.priceToCoordinate(цена);
+    return y == null ? null : Number(y);
+  });
   const плотностиRef = useRef(плотности);
   const нарисоватьПлотностиRef = useRef<((п?: { цена: number; объёмUsdt: number }[]) => void) | null>(null);
   const доступноRef = useRef(доступноUsdt);
@@ -931,7 +889,7 @@ export function Терминал({
 
   /** Автовход Digash через общий модуль (сетка + терминал). */
   const попробоватьАвтовход = useCallback(
-    async (план: ПланВхода, входPct: number) => {
+    async (план: ПланВхода, входPct: number, ценаМозга?: number) => {
       if (!автовходВклRef.current || автовходШлём.current) return;
       автовходШлём.current = true;
       try {
@@ -944,7 +902,7 @@ export function Терминал({
         const рез = await выполнитьАвтовход({
           символ: монета.символ,
           режим,
-          цена: ценаRef.current,
+          цена: ценаМозга || ценаRef.current,
           план,
           входPct,
           доступноUsdt: доступноRef.current,
@@ -984,13 +942,16 @@ export function Терминал({
     автовходКлюч.current = "";
   }, [позиции]);
 
+  useEffect(() => подключитьМозг(монета.символ, "терминал"), [монета.символ]);
+
   // Мозг сказал ВХОД → рынок + план SL/TP.
   useEffect(() => {
     if (!автовход) return;
+    if (!мозгВедёт(монета.символ, "терминал")) return;
     if (!картина?.входЕсть || !картина.план) return;
     const план = картина.план;
-    void попробоватьАвтовход(план, картина.входPct ?? план.уверенность);
-  }, [картина, автовход, попробоватьАвтовход]);
+    void попробоватьАвтовход(план, картина.входPct ?? план.уверенность, картина.лог?.цена);
+  }, [картина, автовход, попробоватьАвтовход, монета.символ]);
 
   const отправитьЗамену = useCallback(
     (id: string, цена: number) => {
@@ -1293,7 +1254,7 @@ export function Терминал({
         priceLineVisible: false,
       });
       chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.86, bottom: 0 }, borderVisible: false });
-      const серииУровней = [0, 1, 2, 3].map(() =>
+      const серииУровней = [0, 1, 2, 3, 4, 5].map(() =>
         chart.addSeries(LineSeries, {
           color: "rgba(148,163,184,0.85)",
           lineWidth: 1,
@@ -1304,7 +1265,7 @@ export function Терминал({
           autoscaleInfoProvider: () => null,
         })
       );
-      const серииНаклонов = [0, 1].map(() =>
+      const серииНаклонов = Array.from({ length: НАКЛОНОВ_НА_ГРАФИКЕ }, () =>
         chart.addSeries(LineSeries, {
           color: "rgba(251,146,60,0.9)",
           lineWidth: 2,
@@ -1424,8 +1385,9 @@ export function Терминал({
         const бары = данные.length ? данные : рядСвечей;
         const конец = бары[бары.length - 1]?.time;
         меткаУровней = конец ?? null;
-        const уровни = найтиЛокальныеУровни(бары, 4);
-        for (let i = 0; i < 4; i += 1) {
+        const окно = бары.slice(-ОКНО_МОЗГА);
+        const уровни = найтиЛокальныеУровни(окно, 4, ПРОБИТЫЕ_ГОРИЗОНТ_ATR, `${монета.символ}:${таймфрейм}`);
+        for (let i = 0; i < серииУровней.length; i += 1) {
           const у = уровни[i];
           const серия = серииУровней[i];
           if (!у || !конец || Number(у.time) >= Number(конец)) {
@@ -1439,10 +1401,10 @@ export function Терминал({
           ]);
         }
         const наклоны = найтиНаклонныеУровни(
-          бары.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
-          2
+          окно.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
+          НАКЛОНОВ_НА_ГРАФИКЕ
         );
-        for (let i = 0; i < 2; i += 1) {
+        for (let i = 0; i < НАКЛОНОВ_НА_ГРАФИКЕ; i += 1) {
           const н = наклоны[i];
           const серия = серииНаклонов[i];
           if (!н) {
@@ -1451,7 +1413,7 @@ export function Терминал({
           }
           const точки = точкиНаклона(
             н,
-            бары.map((б) => ({ time: Number(б.time) }))
+            окно.map((б) => ({ time: Number(б.time) }))
           );
           if (точки.length < 2) {
             серия.setData([]);
@@ -1459,6 +1421,8 @@ export function Терминал({
           }
           серия.applyOptions({
             color: н.kind === "high" ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)",
+            // Живая линия сплошная, пробитая — пунктир до точки пробоя.
+            lineStyle: н.пробит ? 2 : 0,
           });
           серия.setData(точки.map((т) => ({ time: т.time as UTC, value: т.value })));
         }
@@ -1466,8 +1430,18 @@ export function Терминал({
 
       let текущиеПлотности: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[] = [];
       let отпечатокСтакана = "";
+      // setData линий плотностей синхронно шлёт «сдвиг вида», а он снова рисует плотности — без флага стек переполняется.
+      let рисуемПлотности = false;
       const нарисоватьПлотности = (плотности?: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[]) => {
-        if (!жив) return;
+        if (!жив || рисуемПлотности) return;
+        рисуемПлотности = true;
+        try {
+          нарисоватьПлотностиСразу(плотности);
+        } finally {
+          рисуемПлотности = false;
+        }
+      };
+      const нарисоватьПлотностиСразу = (плотности?: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[]) => {
         let свежийСтакан = false;
         if (плотности) {
           текущиеПлотности = плотности;
@@ -1490,25 +1464,17 @@ export function Терминал({
         const запас = Number.isFinite(мин) && Number.isFinite(макс) ? (макс - мин) * 0.06 : 0;
         const вКадре = текущиеПлотности.filter((п) => п.цена >= мин - запас && п.цена <= макс + запас);
         const топ = (вКадре.length ? вКадре : текущиеПлотности).slice(0, 2);
-        const объёмПоВремени = new Map(рядОбъёма.map((в) => [Number(в.time), в.value]));
-        const барыСОб = бары.map((б) => ({ ...б, volume: объёмПоВремени.get(Number(б.time)) ?? 0 }));
-        const наклоны = найтиНаклонныеУровни(
-          бары.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
-          2
-        );
-        const итог = разобратьКартину(
-          барыСОб,
-          текущиеПлотности,
-          памятьПлотности.current,
-          найтиЛокальныеУровни(бары, 4),
-          ценаRef.current,
+        const итог = думать({
+          символ: монета.символ,
+          источник: "терминал",
+          таймфрейм,
+          бары,
+          объём: объём.data() as readonly { time: number; value: number }[],
+          плотности: текущиеПлотности,
+          цена: ценаRef.current,
           свежийСтакан,
-          наклоны,
-          { символ: монета.символ }
-        );
-        if (свежийСтакан) памятьПлотности.current = итог.память;
-        if (итог.лог) отправитьЛогМозга(итог.лог);
-        setКартина((было) =>
+        });
+        if (итог) setКартина((было) =>
           было?.текст === итог.текст &&
           было.тон === итог.тон &&
           было.показывать === итог.показывать &&
@@ -1629,21 +1595,17 @@ export function Терминал({
         картинаТаймер = сейчас;
         const данные = свечи.data() as БарУровня[];
         const барыКартины = данные.length ? данные : рядСвечей;
-        const итог = разобратьКартину(
-          барыКартины,
-          текущиеПлотности,
-          памятьПлотности.current,
-          найтиЛокальныеУровни(барыКартины, 4),
-          ценаRef.current,
-          false,
-          найтиНаклонныеУровни(
-            барыКартины.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
-            2
-          ),
-          { символ: монета.символ }
-        );
-        if (итог.лог) отправитьЛогМозга(итог.лог);
-        setКартина((было) =>
+        const итог = думать({
+          символ: монета.символ,
+          источник: "терминал",
+          таймфрейм,
+          бары: барыКартины,
+          объём: объём.data() as readonly { time: number; value: number }[],
+          плотности: текущиеПлотности,
+          цена: ценаRef.current,
+          свежийСтакан: false,
+        });
+        if (итог) setКартина((было) =>
           было?.текст === итог.текст &&
           было.тон === итог.тон &&
           было.показывать === итог.показывать &&
@@ -2090,8 +2052,62 @@ export function Терминал({
       </header>
       {ошибка ? <div className="терминал-ошибка">{ошибка}</div> : null}
       <div className="терминал-тело">
-        <div className="терминал-график">
-          <div ref={холст} className="график-холст" role="application" aria-label="свечной график" />
+        <div ref={рабочаяRef} className="терминал-рабочая" data-раскладка={раскладка}>
+          <div className="терминал-график">
+            <div ref={холст} className="график-холст" role="application" aria-label="свечной график" />
+            <ЛинейкаГрафика
+              холст={холст}
+              chartRef={chartRef}
+              серияRef={свечиRef as unknown as RefObject<import("lightweight-charts").ISeriesApi<import("lightweight-charts").SeriesType> | null>}
+              активна={линейка}
+              секундБара={СЕКУНД_ТФ[таймфрейм] ?? 60}
+              onГотово={() => setЛинейка(false)}
+            />
+            <div className="терминал-инструменты">
+              <button
+                type="button"
+                className="терминал-инструмент"
+                data-on={линейка ? "true" : "false"}
+                title="Линейка: протяни по графику — % изменения, бары, время. Также Alt+перетаскивание. Esc — убрать."
+                onClick={() => setЛинейка((л) => !л)}
+              >
+                📏
+              </button>
+              <select
+                className="терминал-инструмент"
+                value={раскладка}
+                title="Где показывать стакан"
+                onChange={(e) => {
+                  const р = e.target.value as РаскладкаСтакана;
+                  setРаскладка(р);
+                  window.localStorage.setItem(КЛЮЧ_РАСКЛАДКИ, р);
+                }}
+              >
+                {РАСКЛАДКИ.map((р) => (
+                  <option key={р.значение} value={р.значение}>
+                    {р.подпись}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {раскладка !== "скрыт" ? (
+            <>
+              <div
+                className="терминал-край"
+                role="separator"
+                aria-label="потяни, чтобы изменить размер стакана"
+                title="Потяни, чтобы изменить размер стакана"
+                onPointerDown={тянутьКрай}
+              />
+              <СтаканТерминала
+                символ={монета.символ}
+                раскладка={раскладка}
+                шкалаRef={шкалаСтакана}
+                размер={раскладка === "справа" || раскладка === "слева" ? размерСтакана.бок : размерСтакана.низ}
+              />
+            </>
+          ) : null}
         </div>
         <aside className="терминал-боковая">
           {позиции.length === 0 ? (

@@ -5,7 +5,11 @@
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "history": "node tests/fetch-history.mjs",
+    "brew:data": "node tests/brew/скачать.mjs BREW-USDT --следить",
+    "brew:backtest": "npx --yes tsx tests/brew/бектест.ts BREW-USDT",
+    "test": "npx --yes tsx --test tests/levels.test.ts tests/brain.test.ts"
   },
   "dependencies": {
     "cryptocurrency-icons": "^0.18.1",

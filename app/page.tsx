@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Терминал, type СобытиеСчёта, type ОрдерТерминала, type ПозицияТерминала, рольОрдера, ценаОрдера } from "./terminal";
-import { разобратьКартину, type КартинаПробоя, type ПамятьПлотности } from "./картина";
+import { type КартинаПробоя } from "./картина";
 import { записатьСделку } from "./лента";
-import { отправитьЛогМозга } from "./мозг-лог";
+import { опубликоватьРынок } from "./шина-рынка";
+import { НАКЛОНОВ_НА_ГРАФИКЕ, ОКНО_МОЗГА, думать, мозгВедёт, подключитьМозг, подписатьсяНаМозг } from "./мозг";
+import { ПРОБИТЫЕ_ГОРИЗОНТ_ATR, найтиЛокальныеУровни } from "./уровни";
 import {
   выполнитьАвтовход,
   загрузитьАвтовход,
@@ -149,163 +151,6 @@ function точностьЦены(цена: number): { precision: number; minMov
 }
 
 type БарУровня = { time: UTC; open: number; high: number; low: number; close: number };
-type ЛокальныйУровень = { time: UTC; price: number; kind: "high" | "low" };
-
-function среднийХод(бары: БарУровня[]): number {
-  if (бары.length < 3) return 0;
-  const хвост = бары.slice(-Math.min(бары.length - 1, 48));
-  let сумма = 0;
-  for (let i = 1; i < хвост.length; i += 1) {
-    const пр = хвост[i - 1];
-    const б = хвост[i];
-    сумма += Math.max(б.high - б.low, Math.abs(б.high - пр.close), Math.abs(б.low - пр.close));
-  }
-  return сумма / (хвост.length - 1);
-}
-
-function найтиЛокальныеУровни(бары: БарУровня[], лимит = 4): ЛокальныйУровень[] {
-  const n = бары.length;
-  if (n < 24) return [];
-  const atr = среднийХод(бары);
-  if (!(atr > 0)) return [];
-
-  const период = 5;
-  const допуск = atr * 0.4;
-  const минВыступ = atr * 0.55;
-  const минМеждуКасаниями = период;
-  const конецПодтв = n - 1 - период;
-  if (конецПодтв <= период) return [];
-
-  type Кандидат = { i: number; time: UTC; price: number; kind: "high" | "low"; выступ: number };
-  const сырые: Кандидат[] = [];
-
-  for (let i = период; i <= конецПодтв; i += 1) {
-    let хай = true;
-    let лой = true;
-    let пол = бары[i].low;
-    let потолок = бары[i].high;
-    for (let k = i - период; k <= i + период; k += 1) {
-      if (k === i) continue;
-      if (k < i) {
-        if (бары[k].high > бары[i].high) хай = false;
-        if (бары[k].low < бары[i].low) лой = false;
-      } else {
-        if (бары[k].high >= бары[i].high) хай = false;
-        if (бары[k].low <= бары[i].low) лой = false;
-      }
-      if (бары[k].low < пол) пол = бары[k].low;
-      if (бары[k].high > потолок) потолок = бары[k].high;
-    }
-    if (хай) {
-      const выступ = бары[i].high - пол;
-      if (выступ >= минВыступ) {
-        сырые.push({ i, time: бары[i].time, price: бары[i].high, kind: "high", выступ });
-      }
-    }
-    if (лой) {
-      const выступ = потолок - бары[i].low;
-      if (выступ >= минВыступ) {
-        сырые.push({ i, time: бары[i].time, price: бары[i].low, kind: "low", выступ });
-      }
-    }
-  }
-
-  type Кластер = Кандидат & { касания: number; пробит: boolean; балл: number };
-  const кластеры: Кластер[] = [];
-  сырые.sort((a, b) => a.i - b.i);
-  for (const э of сырые) {
-    const рядом = кластеры.find((к) => к.kind === э.kind && Math.abs(к.price - э.price) <= допуск);
-    if (!рядом) {
-      кластеры.push({ ...э, касания: 1, пробит: false, балл: 0 });
-      continue;
-    }
-    const круче = э.kind === "high" ? э.price > рядом.price : э.price < рядом.price;
-    if (круче) {
-      рядом.price = э.price;
-      рядом.time = э.time;
-      рядом.i = э.i;
-      рядом.выступ = Math.max(рядом.выступ, э.выступ);
-    } else {
-      рядом.выступ = Math.max(рядом.выступ, э.выступ);
-    }
-  }
-
-  if (!кластеры.length) {
-    let maxI = период;
-    let minI = период;
-    for (let i = период; i <= конецПодтв; i += 1) {
-      if (бары[i].high > бары[maxI].high) maxI = i;
-      if (бары[i].low < бары[minI].low) minI = i;
-    }
-    const запасные: ЛокальныйУровень[] = [
-      { time: бары[maxI].time, price: бары[maxI].high, kind: "high" },
-      { time: бары[minI].time, price: бары[minI].low, kind: "low" },
-    ];
-    return запасные.filter((у, i, все) => все.findIndex((x) => x.time === у.time && x.price === у.price) === i);
-  }
-
-  let maxHigh = -Infinity;
-  let minLow = Infinity;
-  for (let i = период; i <= конецПодтв; i += 1) {
-    if (бары[i].high > maxHigh) maxHigh = бары[i].high;
-    if (бары[i].low < minLow) minLow = бары[i].low;
-  }
-
-  const цена = бары[n - 1].close;
-  for (const к of кластеры) {
-    let касания = 0;
-    let последнее = -9999;
-    let сквозь = 0;
-    for (let i = к.i; i < n; i += 1) {
-      const б = бары[i];
-      const вЗоне = б.low <= к.price + допуск && б.high >= к.price - допуск;
-      if (вЗоне && i - последнее >= минМеждуКасаниями) {
-        касания += 1;
-        последнее = i;
-      }
-      if (i === к.i) continue;
-      const пробой = к.kind === "high" ? б.close > к.price + допуск : б.close < к.price - допуск;
-      if (пробой) сквозь += 1;
-    }
-    к.касания = Math.max(1, касания);
-    к.пробит = сквозь >= 3;
-    const дистанция = Math.abs(к.price - цена) / atr;
-    const близость = дистанция < 10 ? (10 - дистанция) * 0.22 : 0;
-    const край = (к.kind === "high" && к.price >= maxHigh - допуск) || (к.kind === "low" && к.price <= minLow + допуск) ? 0.9 : 0;
-    к.балл =
-      (к.выступ / atr) * 2.1 +
-      к.касания * 1.2 +
-      (к.пробит ? -1.6 : 0.8) +
-      (к.i / n) * 1.7 +
-      близость +
-      край;
-  }
-
-  кластеры.sort((a, b) => b.балл - a.балл);
-  const локальные = кластеры.filter((к) => Math.abs(к.price - цена) <= atr * 5.5);
-  const пул = локальные.length >= 2 ? локальные : кластеры;
-  const минДистанция = Math.max(допуск * 2, atr * 0.55);
-  const взять = (список: Кластер[], сколько: number, уже: Кластер[]) => {
-    const out: Кластер[] = [];
-    for (const к of список) {
-      if (out.length >= сколько) break;
-      if ([...уже, ...out].some((v) => Math.abs(v.price - к.price) < минДистанция)) continue;
-      out.push(к);
-    }
-    return out;
-  };
-
-  const хаиВыше = пул.filter((к) => к.kind === "high" && к.price > цена);
-  const лоиНиже = пул.filter((к) => к.kind === "low" && к.price < цена);
-  const сопротивления = взять(хаиВыше, 2, []);
-  const поддержки = взять(лоиНиже, 2, сопротивления);
-  let выбранные = [...сопротивления, ...поддержки];
-  if (выбранные.length < лимит) {
-    выбранные = [...выбранные, ...взять(пул, лимит - выбранные.length, выбранные)];
-  }
-
-  return выбранные.slice(0, лимит).map((к) => ({ time: к.time, price: к.price, kind: к.kind }));
-}
 
 function какМс(время: number): number {
   if (!Number.isFinite(время) || время <= 0) return Date.now();
@@ -471,6 +316,8 @@ type СделкаИстории = {
   pnl: number;
   комиссия: number;
 };
+
+const ключСессии = (режим: Режим) => `digash-сессия-pnl:${режим}`;
 
 function форматВремениЕкб(мс: number): string {
   if (!мс) return "—";
@@ -793,11 +640,30 @@ function Карточка({
   const ордераКарточкиRef = useRef(ордера);
   const плотностиКарточкиRef = useRef(плотности);
   const нарисоватьПлотностиRef = useRef<((п?: { цена: number; объёмUsdt: number }[]) => void) | null>(null);
-  const памятьПлотности = useRef<ПамятьПлотности | null>(null);
   const ценаКартины = useRef(монета.цена);
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
   const [база12, setБаза12] = useState<number | null>(null);
   const [автоМетка, setАвтоМетка] = useState("");
+  const принятьКартину = useCallback((итог: КартинаПробоя) => {
+    setКартина((было) =>
+      было?.текст === итог.текст &&
+      было.тон === итог.тон &&
+      было.показывать === итог.показывать &&
+      было.входЕсть === итог.входЕсть &&
+      было.входPct === итог.входPct &&
+      было.сценарий === итог.сценарий
+        ? было
+        : итог
+    );
+  }, []);
+  useEffect(() => подключитьМозг(монета.символ, "карточка"), [монета.символ]);
+  useEffect(
+    () =>
+      подписатьсяНаМозг(монета.символ, (в) => {
+        if (в.источник !== "карточка") принятьКартину(в.итог);
+      }),
+    [монета.символ, принятьКартину]
+  );
   позицияRef.current = позиция ?? null;
   ордераКарточкиRef.current = ордера;
   плотностиКарточкиRef.current = плотности;
@@ -815,6 +681,7 @@ function Карточка({
   useEffect(() => {
     if (!картина?.входЕсть || !картина.план) return;
     if (!автовходВключён()) return;
+    if (!мозгВедёт(монета.символ, "карточка")) return;
     if (позицияRef.current?.колво) return;
     const занят =
       Boolean(позицияRef.current?.колво) ||
@@ -827,7 +694,7 @@ function Карточка({
       const рез = await выполнитьАвтовход({
         символ: монета.символ,
         режим,
-        цена: ценаКартины.current || монета.цена,
+        цена: картина.лог?.цена || ценаКартины.current || монета.цена,
         план: картина.план!,
         входPct: картина.входPct ?? картина.план!.уверенность,
         доступноUsdt,
@@ -988,7 +855,7 @@ function Карточка({
         scaleMargins: { top: 0.84, bottom: 0 },
         borderVisible: false,
       });
-      const серииУровней = [0, 1, 2, 3].map(() =>
+      const серииУровней = [0, 1, 2, 3, 4, 5].map(() =>
         chart.addSeries(LineSeries, {
           color: "rgba(148,163,184,0.85)",
           lineWidth: 1,
@@ -999,7 +866,7 @@ function Карточка({
           autoscaleInfoProvider: () => null,
         })
       );
-      const серииНаклонов = [0, 1].map(() =>
+      const серииНаклонов = Array.from({ length: НАКЛОНОВ_НА_ГРАФИКЕ }, () =>
         chart.addSeries(LineSeries, {
           color: "rgba(251,146,60,0.9)",
           lineWidth: 2,
@@ -1098,8 +965,9 @@ function Карточка({
         const бары = данные.length ? данные : рядСвечей;
         const конец = бары[бары.length - 1]?.time;
         меткаУровней = конец ?? null;
-        const уровни = найтиЛокальныеУровни(бары, 4);
-        for (let i = 0; i < 4; i += 1) {
+        const окно = бары.slice(-ОКНО_МОЗГА);
+        const уровни = найтиЛокальныеУровни(окно, 4, ПРОБИТЫЕ_ГОРИЗОНТ_ATR, `${монета.символ}:${таймфрейм}`);
+        for (let i = 0; i < серииУровней.length; i += 1) {
           const у = уровни[i];
           const серия = серииУровней[i];
           if (!у || !конец || Number(у.time) >= Number(конец)) {
@@ -1115,10 +983,10 @@ function Карточка({
           ]);
         }
         const наклоны = найтиНаклонныеУровни(
-          бары.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
-          2
+          окно.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
+          НАКЛОНОВ_НА_ГРАФИКЕ
         );
-        for (let i = 0; i < 2; i += 1) {
+        for (let i = 0; i < НАКЛОНОВ_НА_ГРАФИКЕ; i += 1) {
           const н = наклоны[i];
           const серия = серииНаклонов[i];
           if (!н) {
@@ -1127,7 +995,7 @@ function Карточка({
           }
           const точки = точкиНаклона(
             н,
-            бары.map((б) => ({ time: Number(б.time) }))
+            окно.map((б) => ({ time: Number(б.time) }))
           );
           if (точки.length < 2) {
             серия.setData([]);
@@ -1135,6 +1003,8 @@ function Карточка({
           }
           серия.applyOptions({
             color: н.kind === "high" ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)",
+            // Живая линия сплошная, пробитая — пунктир до точки пробоя.
+            lineStyle: н.пробит ? 2 : 0,
           });
           серия.setData(точки.map((т) => ({ time: т.time as UTC, value: т.value })));
         }
@@ -1142,8 +1012,18 @@ function Карточка({
 
       let текущиеПлотности: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[] = [];
       let отпечатокСтакана = "";
+      // setData линий плотностей синхронно шлёт «сдвиг вида», а он снова рисует плотности — без флага стек переполняется.
+      let рисуемПлотности = false;
       const нарисоватьПлотности = (плотности?: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[]) => {
-        if (!жив) return;
+        if (!жив || рисуемПлотности) return;
+        рисуемПлотности = true;
+        try {
+          нарисоватьПлотностиСразу(плотности);
+        } finally {
+          рисуемПлотности = false;
+        }
+      };
+      const нарисоватьПлотностиСразу = (плотности?: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[]) => {
         let свежийСтакан = false;
         if (плотности) {
           текущиеПлотности = плотности;
@@ -1166,34 +1046,17 @@ function Карточка({
         const запас = Number.isFinite(мин) && Number.isFinite(макс) ? (макс - мин) * 0.06 : 0;
         const вКадре = текущиеПлотности.filter((п) => п.цена >= мин - запас && п.цена <= макс + запас);
         const топ = (вКадре.length ? вКадре : текущиеПлотности).slice(0, 2);
-        const объёмПоВремени = new Map(рядОбъёма.map((в) => [Number(в.time), в.value]));
-        const барыСОб = бары.map((б) => ({ ...б, volume: объёмПоВремени.get(Number(б.time)) ?? 0 }));
-        const наклоны = найтиНаклонныеУровни(
-          бары.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
-          2
-        );
-        const итог = разобратьКартину(
-          барыСОб,
-          текущиеПлотности,
-          памятьПлотности.current,
-          найтиЛокальныеУровни(бары, 4),
-          ценаКартины.current,
+        const итог = думать({
+          символ: монета.символ,
+          источник: "карточка",
+          таймфрейм,
+          бары,
+          объём: объём.data() as readonly { time: number; value: number }[],
+          плотности: текущиеПлотности,
+          цена: ценаКартины.current,
           свежийСтакан,
-          наклоны,
-          { символ: монета.символ }
-        );
-        if (свежийСтакан) памятьПлотности.current = итог.память;
-        if (итог.лог) отправитьЛогМозга(итог.лог);
-        setКартина((было) =>
-          было?.текст === итог.текст &&
-          было.тон === итог.тон &&
-          было.показывать === итог.показывать &&
-          было.входЕсть === итог.входЕсть &&
-          было.входPct === итог.входPct &&
-          было.сценарий === итог.сценарий
-            ? было
-            : итог
-        );
+        });
+        if (итог) принятьКартину(итог);
         if (слойПодписей) слойПодписей.replaceChildren();
         for (const серия of серииПлотностей) серия.setData([]);
         if (!начало || !конец || Number(начало) >= Number(конец)) return;
@@ -1303,30 +1166,17 @@ function Карточка({
         картинаТаймер = сейчас;
         const данные = свечи.data() as БарУровня[];
         const барыКартины = данные.length ? данные : рядСвечей;
-        const итог = разобратьКартину(
-          барыКартины,
-          текущиеПлотности,
-          памятьПлотности.current,
-          найтиЛокальныеУровни(барыКартины, 4),
-          ценаКартины.current,
-          false,
-          найтиНаклонныеУровни(
-            барыКартины.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
-            2
-          ),
-          { символ: монета.символ }
-        );
-        if (итог.лог) отправитьЛогМозга(итог.лог);
-        setКартина((было) =>
-          было?.текст === итог.текст &&
-          было.тон === итог.тон &&
-          было.показывать === итог.показывать &&
-          было.входЕсть === итог.входЕсть &&
-          было.входPct === итог.входPct &&
-          было.сценарий === итог.сценарий
-            ? было
-            : итог
-        );
+        const итог = думать({
+          символ: монета.символ,
+          источник: "карточка",
+          таймфрейм,
+          бары: барыКартины,
+          объём: объём.data() as readonly { time: number; value: number }[],
+          плотности: текущиеПлотности,
+          цена: ценаКартины.current,
+          свежийСтакан: false,
+        });
+        if (итог) принятьКартину(итог);
       };
       свечи.subscribeDataChanged((scope) => {
         if (!жив || scope === "full") return;
@@ -1455,6 +1305,10 @@ export default function Страница() {
   const [рынок, setРынок] = useState<Монета[]>([]);
   const [тф, setТф] = useState<Record<string, Таймфрейм>>({});
   const [баланс, setБаланс] = useState({ эквити: 0, доступно: 0, нереализовано: 0, кошелёк: 0, вДеле: 0, устарело: "" });
+  const [сессияС, setСессияС] = useState(0);
+  useEffect(() => {
+    setСессияС(Number(window.localStorage.getItem(ключСессии(режим)) ?? 0) || 0);
+  }, [режим]);
   const [итогPnl, setИтогPnl] = useState<{ реализовано: number; комиссии: number; фандинг: number; итого: number; сделок: number; с: number } | null>(null);
   const балансДебаунс = useRef(0);
   const [автовходВкл, setАвтовходВкл] = useState(true);
@@ -1573,7 +1427,12 @@ export default function Страница() {
   const слитьЦену = useCallback((символ: string, цена: number) => {
     ценыОжидание.current[символ] = цена;
     if (кадрЦен.current) return;
-    кадрЦен.current = window.requestAnimationFrame(() => {
+    // В фоновой вкладке requestAnimationFrame не срабатывает — без таймера цены замирали на часы.
+    let кадр = 0;
+    let таймер = 0;
+    const слить = () => {
+      window.cancelAnimationFrame(кадр);
+      window.clearTimeout(таймер);
       кадрЦен.current = 0;
       const пачка = ценыОжидание.current;
       ценыОжидание.current = {};
@@ -1589,7 +1448,10 @@ export default function Страница() {
             : список
         );
       }
-    });
+    };
+    кадр = window.requestAnimationFrame(слить);
+    таймер = window.setTimeout(слить, 250);
+    кадрЦен.current = таймер || кадр || 1;
   }, []);
 
   const применитьТик = useCallback((символ: string, цена: number, объём: number, времяМс: number) => {
@@ -2000,6 +1862,7 @@ export default function Страница() {
       } else if (тип.endsWith("@trade")) {
         const пара = тип.split("@")[0];
         const список = Array.isArray(сырые) ? сырые : [сырые];
+        опубликоватьРынок(пара, { тип: "сделка", данные: список });
         for (const элемент of список) {
           const данные = какОбъект(элемент);
           const время = Number(данные.T ?? Date.now());
@@ -2037,11 +1900,13 @@ export default function Страница() {
           серииОбъёма.current[`${пара}#т`]?.update(столбик);
           слитьЦену(пара, бар.close);
         }
+      } else if (тип.includes("@depth100@")) {
+        опубликоватьРынок(тип.split("@")[0], { тип: "стакан", данные: сырые });
       } else if (/@depth\d+@/.test(тип)) {
         const пара = тип.split("@")[0];
         const данные = какОбъект(сырые);
         const список = плотностиИзГлубины(данные.bids ?? данные.Bids, данные.asks ?? данные.Asks, 12);
-        if (список.length) {
+        if (Array.isArray(данные.bids ?? данные.Bids)) {
           setПлотности((прошлый) => {
             const было = прошлый[пара];
             if (было && было.length === список.length && было.every((п, i) => п.цена === список[i].цена && п.объёмUsdt === список[i].объёмUsdt)) {
@@ -2073,13 +1938,15 @@ export default function Страница() {
       ...список.map((с) => `${с}@trade`),
       ...каналыТф.split(",").filter(Boolean),
       ...список.map((с) => `${с}@depth20@500ms`),
+      // Полноэкранный стакан — 100 уровней только для открытой монеты.
+      ...(полный ? [`${полный}@depth100@500ms`] : []),
     ];
     const поток = new EventSource(`/api/potok?режим=${режим}&каналы=${encodeURIComponent(каналы.join(","))}`);
     поток.onopen = () => setПоток(true);
     поток.onmessage = (событие) => разобратьRef.current(событие.data);
     поток.onerror = () => setПоток(false);
     return () => поток.close();
-  }, [символы, каналыТф, режим]);
+  }, [символы, каналыТф, режим, полный]);
 
   useEffect(() => {
     let источник: EventSource | null = null;
@@ -2156,6 +2023,14 @@ export default function Страница() {
   }, [режим]);
 
   const pnlИстории = сделки.reduce((сумма, с) => сумма + чистыйPnl(с), 0);
+  const сделкиСессии = сессияС ? сделки.filter((с) => с.время >= сессияС) : [];
+  const pnlСессии = сделкиСессии.reduce((сумма, с) => сумма + чистыйPnl(с), 0);
+  const сброситьСессию = () => {
+    if (сессияС && !window.confirm("Обнулить PnL сессии и считать заново с этого момента?")) return;
+    const сейчас = Date.now();
+    window.localStorage.setItem(ключСессии(режим), String(сейчас));
+    setСессияС(сейчас);
+  };
   const pnlПоказать = итогPnl ? итогPnl.итого : историяГрузим && !сделки.length ? null : pnlИстории;
   const подсказкаСчёта = [
     ...(баланс.устарело ? [`⚠ ${баланс.устарело}`] : []),
@@ -2289,6 +2164,22 @@ export default function Страница() {
               <b className={pnlПоказать == null ? "" : pnlПоказать >= 0 ? "text-emerald-400" : "text-rose-400"}>
                 {pnlПоказать == null ? "—" : форматPnl(pnlПоказать)}
               </b>
+            </span>
+            <span className="шапка-черта" aria-hidden="true" />
+            <span
+              title={
+                сессияС
+                  ? `PnL сделок, закрытых после ${форматВремениЕкб(сессияС)}: ${сделкиСессии.length} шт. (в пределах истории за 7 дней)`
+                  : "Сессия не начата — нажми ↺, чтобы считать PnL с этого момента"
+              }
+            >
+              <em>Сессия</em>{" "}
+              <b className={!сессияС ? "" : pnlСессии >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                {сессияС ? `${форматPnl(pnlСессии)} · ${сделкиСессии.length}` : "—"}
+              </b>
+              <button type="button" className="шапка-сброс" aria-label="обнулить PnL сессии" title="Обнулить PnL сессии" onClick={сброситьСессию}>
+                ↺
+              </button>
             </span>
           </div>
           <button
