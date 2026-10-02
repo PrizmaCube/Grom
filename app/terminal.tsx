@@ -14,8 +14,9 @@ import {
   АВТО_МАКС_ПОЗИЦИЙ,
 } from "./автовход";
 import { найтиНаклонныеУровни, точкиНаклона } from "@/библиотека/наклоны";
+import { ПЛОТНОСТЕЙ_НА_ГРАФИКЕ, топПлотностейДляГрафика } from "@/библиотека/стакан";
 import { ЛинейкаГрафика } from "./линейка";
-import { СтаканТерминала, type РаскладкаСтакана } from "./стакан-терминала";
+import { СтаканТерминала, type ЛинияСтакана, type РаскладкаСтакана } from "./стакан-терминала";
 
 const РАСКЛАДКИ: { значение: РаскладкаСтакана; подпись: string }[] = [
   { значение: "справа", подпись: "стакан справа" },
@@ -337,6 +338,7 @@ export function Терминал({
   стартОбъём = [],
   плотности = [],
   доступноUsdt = 0,
+  чужой = false,
 }: {
   монета: МонетаТерминала;
   режим: Режим;
@@ -353,7 +355,11 @@ export function Терминал({
   плотности?: { цена: number; объёмUsdt: number }[];
   /** Доступный USDT счёта — для автовхода 10% × плечо. */
   доступноUsdt?: number;
+  /** Монету ведёт Откат: не показываем его позицию и не ставим свои ордера сами. */
+  чужой?: boolean;
 }) {
+  const чужойRef = useRef(чужой);
+  чужойRef.current = чужой;
   const холст = useRef<HTMLDivElement>(null);
   const chartRef = useRef<import("lightweight-charts").IChartApi | null>(null);
   const свечиRef = useRef<СерияСвечей | null>(null);
@@ -395,10 +401,20 @@ export function Терминал({
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
   const [база12, setБаза12] = useState<number | null>(null);
   const [остатокСвечи, setОстатокСвечи] = useState(() => остатокДоСвечи(таймфрейм));
-  const [автовход, setАвтовход] = useState(true);
+  const [автовход, setАвтовход] = useState(false);
   const [автоСтатус, setАвтоСтатус] = useState("");
   const [раскладка, setРаскладка] = useState<РаскладкаСтакана>("справа");
   const [линейка, setЛинейка] = useState(false);
+  /** Телефон: сбоку стакану места нет — показываем снизу. */
+  const [узкий, setУзкий] = useState(false);
+  useEffect(() => {
+    const запрос = window.matchMedia("(max-width: 800px)");
+    const обновить = () => setУзкий(запрос.matches);
+    обновить();
+    запрос.addEventListener("change", обновить);
+    return () => запрос.removeEventListener("change", обновить);
+  }, []);
+  const вид: РаскладкаСтакана = узкий && (раскладка === "справа" || раскладка === "слева") ? "снизу" : раскладка;
   /** Ширина стакана сбоку и высота сверху/снизу, px — тянется за край. */
   const [размерСтакана, setРазмерСтакана] = useState({ бок: 340, низ: 260 });
   const рабочаяRef = useRef<HTMLDivElement>(null);
@@ -416,8 +432,8 @@ export function Терминал({
     const узел = рабочаяRef.current;
     if (!узел || e.button !== 0) return;
     e.preventDefault();
-    const сбоку = раскладка === "справа" || раскладка === "слева";
-    const знак = раскладка === "справа" || раскладка === "снизу" ? -1 : 1;
+    const сбоку = вид === "справа" || вид === "слева";
+    const знак = вид === "справа" || вид === "снизу" ? -1 : 1;
     const старт = сбоку ? e.clientX : e.clientY;
     const было = сбоку ? размерСтакана.бок : размерСтакана.низ;
     const рамка = узел.getBoundingClientRect();
@@ -439,6 +455,26 @@ export function Терминал({
     window.addEventListener("pointermove", ход);
     window.addEventListener("pointerup", конец);
   };
+  /** Что нарисовано на графике — стакан повторяет те же цены. */
+  const уровниГрафика = useRef<ЛинияСтакана[]>([]);
+  const плотностиГрафика = useRef<ЛинияСтакана[]>([]);
+  const линииСтакана = useRef<() => ЛинияСтакана[]>(() => {
+    const линии = [...уровниГрафика.current, ...плотностиГрафика.current];
+    const п = позицииRef.current[0];
+    if (п?.средняя > 0) линии.push({ цена: п.средняя, цвет: "#e2e8f0", подпись: "вход", толщина: 1.5 });
+    for (const о of ордераRef.current) {
+      const роль = рольОрдера(о, п?.сторона);
+      const цена = ценаОрдера(о);
+      if (!(цена > 0)) continue;
+      if (роль === "tp") линии.push({ цена, цвет: "#22c55e", подпись: "TP", толщина: 1.5 });
+      else if (роль === "sl") линии.push({ цена, цвет: "#f43f5e", подпись: "SL", толщина: 1.5 });
+      else if (роль === "стоп") линии.push({ цена, цвет: "#f59e0b", подпись: "стоп", толщина: 1.5 });
+      else линии.push({ цена, цвет: "#60a5fa", подпись: о.сторона === "BUY" ? "buy" : "sell", толщина: 1.5 });
+    }
+    if (планTpRef.current > 0) линии.push({ цена: планTpRef.current, цвет: "rgba(34,197,94,0.7)", подпись: "TP план", пунктир: true });
+    if (планSlRef.current > 0) линии.push({ цена: планSlRef.current, цвет: "rgba(244,63,94,0.7)", подпись: "SL план", пунктир: true });
+    return линии;
+  });
   const шкалаСтакана = useRef<((цена: number) => number | null) | null>((цена: number) => {
     const y = свечиRef.current?.priceToCoordinate(цена);
     return y == null ? null : Number(y);
@@ -504,8 +540,12 @@ export function Терминал({
       const ответ = await fetch(`/api/torg?режим=${режим}&символ=${монета.символ}`, { cache: "no-store" });
       const json = await ответ.json();
       if (json.ошибка) throw new Error(json.ошибка);
-      const живые = ((json.ордера as ОрдерТерминала[]) ?? []).filter((о) => живойСтатус(о.статус) && о.символ === монета.символ);
-      const поз = ((json.позиции as ПозицияТерминала[]) ?? []).filter((п) => п.колво && п.символ === монета.символ);
+      const живые = чужойRef.current
+        ? []
+        : ((json.ордера as ОрдерТерминала[]) ?? []).filter((о) => живойСтатус(о.статус) && о.символ === монета.символ);
+      const поз = чужойRef.current
+        ? []
+        : ((json.позиции as ПозицияТерминала[]) ?? []).filter((п) => п.колво && п.символ === монета.символ);
       setОрдера(живые);
       setПозиции(поз);
       setDual(Boolean(json.dual));
@@ -570,7 +610,13 @@ export function Терминал({
   }, [таймфрейм]);
 
   useEffect(() => {
-    if (!событиеСчёта) return;
+    if (!чужой) return;
+    setПозиции([]);
+    setОрдера([]);
+  }, [чужой]);
+
+  useEffect(() => {
+    if (!событиеСчёта || чужойRef.current) return;
     const ордер = событиеСчёта.ордер;
     if (ордер && ордер.символ === монета.символ) {
       setОрдера((прошлые) => {
@@ -890,7 +936,7 @@ export function Терминал({
   /** Автовход Digash через общий модуль (сетка + терминал). */
   const попробоватьАвтовход = useCallback(
     async (план: ПланВхода, входPct: number, ценаМозга?: number) => {
-      if (!автовходВклRef.current || автовходШлём.current) return;
+      if (чужойRef.current || !автовходВклRef.current || автовходШлём.current) return;
       автовходШлём.current = true;
       try {
         const занят =
@@ -922,7 +968,7 @@ export function Терминал({
           setОшибка(`авто ${план.вверх ? "LONG" : "SHORT"} ${входPct}% · ${план.сценарий}`);
           await снимок();
           onСчёт?.();
-        } else if (!/кулдаун|уже шлём|символ занят|макс/.test(рез.причина)) {
+        } else if (!/кулдаун|уже шлём|символ занят|макс|на паузе|другая вкладка/.test(рез.причина)) {
           setОшибка(`авто: ${рез.причина}`);
         }
       } finally {
@@ -1087,6 +1133,18 @@ export function Терминал({
 
   const выставитьЛимитRef = useRef(выставитьЛимит);
   const выставитьЗащитуRef = useRef(выставитьЗащиту);
+  /** Клик по стакану — та же очередь, что у клика по графику. */
+  const ценаСоСтакана = useCallback(
+    (цена: number, кнопки: { shift: boolean; ctrl: boolean }) => {
+      const ц = округлитьЦену(цена);
+      if (кнопки.shift) void выставитьЗащитуRef.current("sl", ц);
+      else if (кнопки.ctrl) void выставитьЗащитуRef.current("tp", ц);
+      else if (шагКликовRef.current === "вход") void выставитьЛимитRef.current(ц);
+      else if (шагКликовRef.current === "tp") void выставитьЗащитуRef.current("tp", ц);
+      else void выставитьЗащитуRef.current("sl", ц);
+    },
+    [округлитьЦену]
+  );
   const отменитьRef = useRef(отменить);
   const отправитьЗаменуRef = useRef(отправитьЗамену);
   const снимокRef = useRef(снимок);
@@ -1127,6 +1185,7 @@ export function Терминал({
 
   // После открытия позиции сразу ставим запланированные TP/SL (один раз на ключ плана).
   useEffect(() => {
+    if (чужой) return;
     const п = позиции[0];
     if (!п?.колво || планШлём.current) return;
     const tp = планTpRef.current;
@@ -1166,7 +1225,7 @@ export function Терминал({
         планШлём.current = false;
       }
     })();
-  }, [позиции, ордера, выставитьЗащиту, проверкаTpSlРынок, монета.символ]);
+  }, [позиции, ордера, выставитьЗащиту, проверкаTpSlРынок, монета.символ, чужой]);
 
   useEffect(() => {
     нарисоватьПлотностиRef.current?.(плотности);
@@ -1277,7 +1336,7 @@ export function Терминал({
           autoscaleInfoProvider: () => null,
         })
       );
-      const серииПлотностей = [0, 1].map(() =>
+      const серииПлотностей = Array.from({ length: ПЛОТНОСТЕЙ_НА_ГРАФИКЕ }, () =>
         chart.addSeries(LineSeries, {
           color: "#c084fc",
           lineWidth: 2,
@@ -1285,7 +1344,6 @@ export function Терминал({
           priceLineVisible: false,
           crosshairMarkerVisible: false,
           pointMarkersVisible: false,
-          autoscaleInfoProvider: () => null,
         })
       );
       слойПодписей = document.createElement("div");
@@ -1387,6 +1445,15 @@ export function Терминал({
         меткаУровней = конец ?? null;
         const окно = бары.slice(-ОКНО_МОЗГА);
         const уровни = найтиЛокальныеУровни(окно, 4, ПРОБИТЫЕ_ГОРИЗОНТ_ATR, `${монета.символ}:${таймфрейм}`);
+        const дляСтакана: ЛинияСтакана[] = [];
+        for (const у of уровни.slice(0, серииУровней.length)) {
+          if (!конец || Number(у.time) >= Number(конец)) continue;
+          дляСтакана.push({
+            цена: у.price,
+            цвет: у.kind === "high" ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)",
+            подпись: у.kind === "high" ? "ур ▲" : "ур ▼",
+          });
+        }
         for (let i = 0; i < серииУровней.length; i += 1) {
           const у = уровни[i];
           const серия = серииУровней[i];
@@ -1425,7 +1492,18 @@ export function Терминал({
             lineStyle: н.пробит ? 2 : 0,
           });
           серия.setData(точки.map((т) => ({ time: т.time as UTC, value: т.value })));
+          // Живая наклонка — на стакан её текущую цену (последняя точка линии).
+          const сейчас = точки[точки.length - 1]?.value;
+          if (!н.пробит && сейчас > 0) {
+            дляСтакана.push({
+              цена: сейчас,
+              цвет: н.kind === "high" ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)",
+              подпись: "накл",
+              пунктир: true,
+            });
+          }
         }
+        уровниГрафика.current = дляСтакана;
       };
 
       let текущиеПлотности: { цена: number; объёмUsdt: number; сторона?: "bid" | "ask" }[] = [];
@@ -1461,9 +1539,21 @@ export function Терминал({
           if (б.low < мин) мин = б.low;
           if (б.high > макс) макс = б.high;
         }
-        const запас = Number.isFinite(мин) && Number.isFinite(макс) ? (макс - мин) * 0.06 : 0;
-        const вКадре = текущиеПлотности.filter((п) => п.цена >= мин - запас && п.цена <= макс + запас);
-        const топ = (вКадре.length ? вКадре : текущиеПлотности).slice(0, 2);
+        const высотаХолста = холст.current?.clientHeight ?? 0;
+        const верхЦ = свечи.coordinateToPrice(0);
+        const низЦ = свечи.coordinateToPrice(Math.max(8, высотаХолста - 28));
+        if (typeof верхЦ === "number" && typeof низЦ === "number" && верхЦ !== низЦ) {
+          мин = Math.min(верхЦ, низЦ);
+          макс = Math.max(верхЦ, низЦ);
+        }
+        const топ = топПлотностейДляГрафика(текущиеПлотности, мин, макс);
+        const сильнейшая = топ[0];
+        плотностиГрафика.current = топ.map((п) => ({
+          цена: п.цена,
+          цвет: п === сильнейшая ? "#e9d5ff" : "#c084fc",
+          подпись: форматПлотности(п.объёмUsdt),
+          толщина: п === сильнейшая ? 3 : 2,
+        }));
         const итог = думать({
           символ: монета.символ,
           источник: "терминал",
@@ -1496,13 +1586,17 @@ export function Терминал({
           })
           .filter((т): т is { п: { цена: number; объёмUsdt: number }; y: number } => Boolean(т))
           .sort((а, б) => а.y - б.y);
-        const близко = точки.length === 2 && Math.abs(точки[0].y - точки[1].y) < 26;
+        const максОбъём = Math.max(0, ...точки.map((т) => т.п.объёмUsdt));
         for (let i = 0; i < точки.length; i += 1) {
-          серииПлотностей[i].setData([
+          const серия = серииПлотностей[i];
+          if (!серия) break;
+          const сильнейшая = точки[i].п.объёмUsdt === максОбъём;
+          серия.applyOptions({ lineWidth: сильнейшая ? 3 : 2, color: сильнейшая ? "#e9d5ff" : "#c084fc" });
+          серия.setData([
             { time: начало, value: точки[i].п.цена },
             { time: конец, value: точки[i].п.цена },
           ]);
-          const доля = близко ? (i === 0 ? 0.46 : 0.8) : 0.7;
+          const доля = 0.42 + i * 0.18;
           const logical = видимый ? видимый.from + (видимый.to - видимый.from) * доля : null;
           let x = logical != null ? chart.timeScale().logicalToCoordinate(logical) : null;
           if (x == null && метка) x = chart.timeScale().timeToCoordinate(метка);
@@ -2052,7 +2146,7 @@ export function Терминал({
       </header>
       {ошибка ? <div className="терминал-ошибка">{ошибка}</div> : null}
       <div className="терминал-тело">
-        <div ref={рабочаяRef} className="терминал-рабочая" data-раскладка={раскладка}>
+        <div ref={рабочаяRef} className="терминал-рабочая" data-раскладка={вид}>
           <div className="терминал-график">
             <div ref={холст} className="график-холст" role="application" aria-label="свечной график" />
             <ЛинейкаГрафика
@@ -2102,15 +2196,19 @@ export function Терминал({
               />
               <СтаканТерминала
                 символ={монета.символ}
-                раскладка={раскладка}
+                раскладка={вид}
                 шкалаRef={шкалаСтакана}
-                размер={раскладка === "справа" || раскладка === "слева" ? размерСтакана.бок : размерСтакана.низ}
+                линииRef={линииСтакана}
+                onЦена={ценаСоСтакана}
+                размер={вид === "справа" || вид === "слева" ? размерСтакана.бок : размерСтакана.низ}
               />
             </>
           ) : null}
         </div>
         <aside className="терминал-боковая">
-          {позиции.length === 0 ? (
+          {чужой ? (
+            <div className="терминал-карточка text-xs text-slate-500">Эту монету ведёт Откат. Скальпер её позицию и ордера не трогает.</div>
+          ) : позиции.length === 0 ? (
             <div className="терминал-карточка text-xs text-slate-500">
               Авто: 10% баланса × плечо 10 по вердикту мозга (кнопка «авто»). Вручную: ЛКМ лимитка → tp → sl.
             </div>

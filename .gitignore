@@ -1,5 +1,8 @@
 node_modules
 .next
+.next-откат
 .env
 .env.local
 .env*.local
+бот/данные/
+бот/данные-бота/

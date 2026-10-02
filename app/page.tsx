@@ -20,7 +20,7 @@ import {
   АВТО_ПЛЕЧО,
   АВТО_ДОЛЯ_БАЛАНСА,
 } from "./автовход";
-import { плотностиИзГлубины, type ПлотностьСтакана } from "@/библиотека/стакан";
+import { плотностиИзГлубины, ПЛОТНОСТЕЙ_НА_ГРАФИКЕ, топПлотностейДляГрафика, type ПлотностьСтакана } from "@/библиотека/стакан";
 import { найтиНаклонныеУровни, точкиНаклона } from "@/библиотека/наклоны";
 
 type Режим = "demo" | "live";
@@ -611,6 +611,7 @@ function Карточка({
   избранная = false,
   доступноUsdt = 0,
   открытыхПозиций = 0,
+  чужой = false,
   onСчёт,
   onТаймфрейм,
   onСерия,
@@ -626,6 +627,8 @@ function Карточка({
   избранная?: boolean;
   доступноUsdt?: number;
   открытыхПозиций?: number;
+  /** Монету ведёт Откат: скальпер её не торгует и не показывает её позицию. */
+  чужой?: boolean;
   onСчёт?: () => void;
   onТаймфрейм: (тф: Таймфрейм) => void;
   onСерия: (символ: string, свечи: СерияСвечей | null, объём: СерияОбъёма | null, бар: ЖивойБар | null, ключ?: string) => void;
@@ -679,6 +682,7 @@ function Карточка({
 
   // Автовход с сетки при вердикте ВХОД.
   useEffect(() => {
+    if (чужой) return;
     if (!картина?.входЕсть || !картина.план) return;
     if (!автовходВключён()) return;
     if (!мозгВедёт(монета.символ, "карточка")) return;
@@ -712,7 +716,7 @@ function Карточка({
     return () => {
       отмена = true;
     };
-  }, [картина, режим, монета.символ, монета.цена, доступноUsdt, открытыхПозиций, onСчёт]);
+  }, [картина, режим, монета.символ, монета.цена, доступноUsdt, открытыхПозиций, onСчёт, чужой]);
 
   // Авто-лимитка отскока: рынок развернулся / стену сняли / мозг передумал — снимаем.
   useEffect(() => {
@@ -878,7 +882,7 @@ function Карточка({
           autoscaleInfoProvider: () => null,
         })
       );
-      const серииПлотностей = [0, 1].map(() =>
+      const серииПлотностей = Array.from({ length: ПЛОТНОСТЕЙ_НА_ГРАФИКЕ }, () =>
         chart.addSeries(LineSeries, {
           color: "#c084fc",
           lineWidth: 2,
@@ -886,7 +890,6 @@ function Карточка({
           priceLineVisible: false,
           crosshairMarkerVisible: false,
           pointMarkersVisible: false,
-          autoscaleInfoProvider: () => null,
         })
       );
       слойПодписей = document.createElement("div");
@@ -934,7 +937,7 @@ function Карточка({
           const час = базаЗа12Часов(часовые);
           if (час && жив) setБаза12(час);
         } catch (ошибка) {
-          console.error("[график] 12ч:", ошибка);
+          console.warn("[график] 12ч:", ошибка);
         }
       };
 
@@ -1043,9 +1046,14 @@ function Карточка({
           if (б.low < мин) мин = б.low;
           if (б.high > макс) макс = б.high;
         }
-        const запас = Number.isFinite(мин) && Number.isFinite(макс) ? (макс - мин) * 0.06 : 0;
-        const вКадре = текущиеПлотности.filter((п) => п.цена >= мин - запас && п.цена <= макс + запас);
-        const топ = (вКадре.length ? вКадре : текущиеПлотности).slice(0, 2);
+        const высотаХолста = холст.current?.clientHeight ?? 0;
+        const верхЦ = свечи.coordinateToPrice(0);
+        const низЦ = свечи.coordinateToPrice(Math.max(8, высотаХолста - 28));
+        if (typeof верхЦ === "number" && typeof низЦ === "number" && верхЦ !== низЦ) {
+          мин = Math.min(верхЦ, низЦ);
+          макс = Math.max(верхЦ, низЦ);
+        }
+        const топ = топПлотностейДляГрафика(текущиеПлотности, мин, макс);
         const итог = думать({
           символ: монета.символ,
           источник: "карточка",
@@ -1069,13 +1077,17 @@ function Карточка({
           })
           .filter((т): т is { п: { цена: number; объёмUsdt: number }; y: number } => Boolean(т))
           .sort((а, б) => а.y - б.y);
-        const близко = точки.length === 2 && Math.abs(точки[0].y - точки[1].y) < 26;
+        const максОбъём = Math.max(0, ...точки.map((т) => т.п.объёмUsdt));
         for (let i = 0; i < точки.length; i += 1) {
-          серииПлотностей[i].setData([
+          const серия = серииПлотностей[i];
+          if (!серия) break;
+          const сильнейшая = точки[i].п.объёмUsdt === максОбъём;
+          серия.applyOptions({ lineWidth: сильнейшая ? 3 : 2, color: сильнейшая ? "#e9d5ff" : "#c084fc" });
+          серия.setData([
             { time: начало, value: точки[i].п.цена },
             { time: конец, value: точки[i].п.цена },
           ]);
-          const доля = близко ? (i === 0 ? 0.46 : 0.8) : 0.7;
+          const доля = 0.42 + i * 0.18;
           const logical = видимый ? видимый.from + (видимый.to - видимый.from) * доля : null;
           let x = logical != null ? chart.timeScale().logicalToCoordinate(logical) : null;
           if (x == null && метка) x = chart.timeScale().timeToCoordinate(метка);
@@ -1127,7 +1139,7 @@ function Карточка({
             });
           }
         } catch (ошибка) {
-          console.error("[график] история:", ошибка);
+          console.warn("[график] история:", ошибка);
         } finally {
           грузимИсторию = false;
         }
@@ -1311,7 +1323,7 @@ export default function Страница() {
   }, [режим]);
   const [итогPnl, setИтогPnl] = useState<{ реализовано: number; комиссии: number; фандинг: number; итого: number; сделок: number; с: number } | null>(null);
   const балансДебаунс = useRef(0);
-  const [автовходВкл, setАвтовходВкл] = useState(true);
+  const [автовходВкл, setАвтовходВкл] = useState(false);
   const [сделки, setСделки] = useState<СделкаИстории[]>([]);
   const [историяГрузим, setИсторияГрузим] = useState(true);
   const [историяОшибка, setИсторияОшибка] = useState("");
@@ -1507,7 +1519,7 @@ export default function Страница() {
         return изменился ? следующий : прошлый;
       });
     } catch (ошибка) {
-      console.error("[фронт] рынок:", ошибка);
+      console.warn("[фронт] рынок:", ошибка);
     }
   }, [выложитьСетку]);
 
@@ -1531,7 +1543,7 @@ export default function Страница() {
           : "",
       });
     } catch (ошибка) {
-      console.error("[фронт] баланс:", ошибка);
+      console.warn("[фронт] баланс:", ошибка);
     }
   }, []);
 
@@ -1552,7 +1564,7 @@ export default function Страница() {
       const json = await ответ.json();
       if (json.итог) setИтогPnl(json.итог);
     } catch (ошибка) {
-      console.error("[фронт] итог PnL:", ошибка);
+      console.warn("[фронт] итог PnL:", ошибка);
     }
   }, []);
 
@@ -1576,7 +1588,7 @@ export default function Страница() {
       window.localStorage.setItem(ключСчёта(текущийРежим), JSON.stringify({ позиции: поз, ордера: орд, время: Date.now() }));
     } catch (ошибка) {
       if (мой !== счётЗапрос.current) return;
-      console.error("[фронт] счёт:", ошибка);
+      console.warn("[фронт] счёт:", ошибка);
     }
   }, [выложитьСетку]);
 
@@ -1900,10 +1912,9 @@ export default function Страница() {
           серииОбъёма.current[`${пара}#т`]?.update(столбик);
           слитьЦену(пара, бар.close);
         }
-      } else if (тип.includes("@depth100@")) {
-        опубликоватьРынок(тип.split("@")[0], { тип: "стакан", данные: сырые });
       } else if (/@depth\d+@/.test(тип)) {
         const пара = тип.split("@")[0];
+        опубликоватьРынок(пара, { тип: "стакан", данные: сырые });
         const данные = какОбъект(сырые);
         const список = плотностиИзГлубины(данные.bids ?? данные.Bids, данные.asks ?? данные.Asks, 12);
         if (Array.isArray(данные.bids ?? данные.Bids)) {
@@ -1937,16 +1948,16 @@ export default function Страница() {
     const каналы = [
       ...список.map((с) => `${с}@trade`),
       ...каналыТф.split(",").filter(Boolean),
-      ...список.map((с) => `${с}@depth20@500ms`),
-      // Полноэкранный стакан — 100 уровней только для открытой монеты.
-      ...(полный ? [`${полный}@depth100@500ms`] : []),
+      // 100 уровней: depth20 у дешёвого шага цены (AAVE — 0.12%) терял стены при сдвиге цены,
+      // мозг читал это как «сняли без сделок», а график показывал не те плотности, что привод.
+      ...список.map((с) => `${с}@depth100@500ms`),
     ];
     const поток = new EventSource(`/api/potok?режим=${режим}&каналы=${encodeURIComponent(каналы.join(","))}`);
     поток.onopen = () => setПоток(true);
     поток.onmessage = (событие) => разобратьRef.current(событие.data);
     поток.onerror = () => setПоток(false);
     return () => поток.close();
-  }, [символы, каналыТф, режим, полный]);
+  }, [символы, каналыТф, режим]);
 
   useEffect(() => {
     let источник: EventSource | null = null;
@@ -1980,12 +1991,13 @@ export default function Страница() {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ listenKey }),
-          });
+          }).catch(() => undefined);
         }, 25 * 60 * 1000);
         // Первый REST-баланс один раз; дальше только ACCOUNT_UPDATE по WS.
         void загрузитьБаланс(режим);
       } catch (ошибка) {
-        console.error("[поток] счёт:", ошибка);
+        // Сервер перезапускается / нет сети — не авария: переподключимся сами.
+        console.warn("[поток] счёт недоступен, повтор через 4с:", ошибка instanceof Error ? ошибка.message : ошибка);
         if (жив) переподключение = window.setTimeout(() => void открытьСчёт(), 4000);
       }
     };
@@ -2137,7 +2149,7 @@ export default function Страница() {
           </span>
         </div>
 
-        <div className="ml-auto flex items-center gap-4">
+        <div className="шапка-правая ml-auto flex items-center gap-4">
           <ИзбранныеПанель
             избранные={избранные}
             каталог={каталог}

@@ -6,6 +6,9 @@ import { подписатьсяНаРынок } from "./шина-рынка";
 
 export type РаскладкаСтакана = "справа" | "слева" | "снизу" | "сверху" | "скрыт";
 
+/** Линия с графика, которую повторяем на стакане. */
+export type ЛинияСтакана = { цена: number; цвет: string; подпись: string; пунктир?: boolean; толщина?: number };
+
 type Уровень = [цена: number, объём: number];
 type Сделка = { t: number; цена: number; usdt: number; продажа: boolean };
 
@@ -19,6 +22,7 @@ const КРУПНЫХ_НА_СТОРОНУ = 3;
 const СТРОКА_PX = 15;
 const ГРАФИК_ОТСТУП_СНИЗУ = 28;
 const ШАПКА_PX = 18;
+const КЛЮЧ_КОЛОНОК = "стакан-колонки";
 
 function сокращ(usdt: number): string {
   if (usdt >= 1e6) return `${(usdt / 1e6).toFixed(usdt >= 1e7 ? 0 : 1)}M`;
@@ -52,6 +56,8 @@ export function СтаканТерминала({
   раскладка,
   шкалаRef,
   размер,
+  линииRef,
+  onЦена,
 }: {
   символ: string;
   раскладка: РаскладкаСтакана;
@@ -59,6 +65,10 @@ export function СтаканТерминала({
   шкалаRef: RefObject<((цена: number) => number | null) | null>;
   /** Ширина (сбоку) или высота (сверху/снизу), px. */
   размер: number;
+  /** Уровни, наклонки, плотности и ордера с графика — рисуем на тех же ценах. */
+  линииRef: RefObject<() => ЛинияСтакана[]>;
+  /** Клик по строке стакана — как клик по графику (лимитка → TP → SL; Shift — SL, Ctrl — TP). */
+  onЦена: (цена: number, кнопки: { shift: boolean; ctrl: boolean }) => void;
 }) {
   const корень = useRef<HTMLDivElement>(null);
   const холст = useRef<HTMLCanvasElement>(null);
@@ -67,6 +77,8 @@ export function СтаканТерминала({
   const центр = useRef(0);
   const раскладкаRef = useRef(раскладка);
   раскладкаRef.current = раскладка;
+  const onЦенаRef = useRef(onЦена);
+  onЦенаRef.current = onЦена;
 
   useEffect(() => {
     книга.current = { bids: [], asks: [], t: 0 };
@@ -122,10 +134,74 @@ export function СтаканТерминала({
     размер();
     const наблюдатель = new ResizeObserver(размер);
     наблюдатель.observe(узел);
+    /** Колесо на своей шкале листает стакан; автоцентр молчит, пока листаем. */
+    let ручнойДо = 0;
+    let шагСтрокиКадра = 0;
+    let ценаПоY: ((yy: number) => number) | null = null;
+    let мышьY: number | null = null;
+    /** Ширины колонок кластеров и стакана, px (0 — по умолчанию); границы — x в текущем кадре. */
+    let колонки = { кластеры: 0, стакан: 0 };
+    try {
+      const з = JSON.parse(window.localStorage.getItem(КЛЮЧ_КОЛОНОК) ?? "null") as { кластеры?: number; стакан?: number } | null;
+      колонки = { кластеры: Number(з?.кластеры) || 0, стакан: Number(з?.стакан) || 0 };
+    } catch {
+      /* битый ключ */
+    }
+    let границы = { кластеры: 0, стакан: 0 };
+    let тянем: "кластеры" | "стакан" | null = null;
+    let тянулиВ = 0;
+    const граньПод = (x: number) =>
+      Math.abs(x - границы.кластеры) <= 8 ? "кластеры" : Math.abs(x - границы.стакан) <= 8 ? "стакан" : null;
+    const вниз = (e: PointerEvent) => {
+      const грань = граньПод(e.clientX - узел.getBoundingClientRect().left);
+      if (!грань || e.button !== 0) return;
+      e.preventDefault();
+      тянем = грань;
+      узел.setPointerCapture(e.pointerId);
+    };
+    const вверх = () => {
+      if (!тянем) return;
+      тянем = null;
+      тянулиВ = Date.now();
+      window.localStorage.setItem(КЛЮЧ_КОЛОНОК, JSON.stringify(колонки));
+    };
     const перецентровать = () => {
       центр.current = 0;
+      ручнойДо = 0;
+    };
+    const колесо = (e: WheelEvent) => {
+      if (!шагСтрокиКадра || !центр.current) return;
+      e.preventDefault();
+      центр.current += (e.deltaY > 0 ? -3 : 3) * шагСтрокиКадра;
+      ручнойДо = Date.now() + 15_000;
+    };
+    const ход = (e: PointerEvent) => {
+      const r = узел.getBoundingClientRect();
+      const x = e.clientX - r.left;
+      мышьY = e.clientY - r.top;
+      if (тянем === "кластеры") колонки.кластеры = Math.round(Math.max(32, Math.min(x, ширина - 112)));
+      else if (тянем === "стакан") колонки.стакан = Math.round(Math.max(72, Math.min(ширина - x, ширина - 112)));
+      узел.style.cursor = тянем || граньПод(x) ? "col-resize" : "";
+    };
+    const ушли = () => {
+      мышьY = null;
+    };
+    const клик = (e: MouseEvent) => {
+      if (e.detail > 1 || !ценаПоY || Date.now() - тянулиВ < 400) return;
+      if (граньПод(e.clientX - узел.getBoundingClientRect().left)) return;
+      const yy = e.clientY - узел.getBoundingClientRect().top;
+      if (yy < ШАПКА_PX) return;
+      const цена = ценаПоY(yy);
+      if (цена > 0) onЦенаRef.current(цена, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey });
     };
     узел.addEventListener("dblclick", перецентровать);
+    узел.addEventListener("wheel", колесо, { passive: false });
+    узел.addEventListener("pointermove", ход);
+    узел.addEventListener("pointerleave", ушли);
+    узел.addEventListener("click", клик);
+    узел.addEventListener("pointerdown", вниз);
+    узел.addEventListener("pointerup", вверх);
+    узел.addEventListener("pointercancel", вверх);
 
     const рисовать = () => {
       const ctx = canvas.getContext("2d");
@@ -162,6 +238,9 @@ export function СтаканТерминала({
         const y0 = шкала(mid);
         const y1 = шкала(mid + шаг);
         строка = y0 != null && y1 != null ? Math.abs(y1 - y0) : 1;
+        шагСтрокиКадра = 0;
+        // Шкала графика линейная: цену под курсором восстанавливаем по двум точкам.
+        ценаПоY = y0 != null && y1 != null && y1 !== y0 ? (yy) => mid + ((yy - y0) / (y1 - y0)) * шаг : null;
       } else {
         строка = СТРОКА_PX;
         // Шаг строки — чтобы по ~25 ближайших уровней с каждой стороны влезли в высоту даже при широком спреде.
@@ -171,20 +250,38 @@ export function СтаканТерминала({
         const охват = Math.max(mid - дальB, дальA - mid);
         const шагСтроки = Math.max(шаг, Math.ceil((2 * охват) / строк / шаг) * шаг);
         const запас = (строк / 2) * 0.6 * шагСтроки;
-        if (!центр.current || Math.abs(mid - центр.current) > запас) центр.current = mid;
+        if (!центр.current || (Date.now() > ручнойДо && Math.abs(mid - центр.current) > запас)) центр.current = mid;
         const ц0 = центр.current;
+        шагСтрокиКадра = шагСтроки;
         y = (цена) => высота / 2 - ((цена - ц0) / шагСтроки) * строка;
-        ценаСтроки = (yy) => ц0 + ((высота / 2 - yy) / строка) * шагСтроки;
+        ценаСтроки = (yy) => ц0 + ((высота / 2 - Math.round(yy / строка) * строка) / строка) * шагСтроки;
+        ценаПоY = ценаСтроки;
       }
       const ряд = Math.max(2, Math.round(строка));
 
       // Колонки: лента кружками | кластеры | стакан (объём · полоса · цена). Растут вместе с контейнером.
       const ширЦены = ценаСтроки ? 84 : 0;
-      const ширСтакана = Math.min(ширина * 0.5, Math.max(130, ширина * 0.34)) + ширЦены;
-      const ширКластеров = Math.min(ширина * 0.25, Math.max(56, ширина * 0.2));
+      // Кластеры | лента | стакан. Границы тянут — столбики сужаются.
+      const минК = 32;
+      const минЛ = 40;
+      const минС = 72 + ширЦены;
+      let ширКластеров = Math.round(
+        Math.min(ширина * 0.5, Math.max(минК, колонки.кластеры || Math.min(ширина * 0.2, Math.max(56, ширина * 0.18))))
+      );
+      let ширСтакана = Math.round(
+        Math.min(ширина - ширКластеров - минЛ, Math.max(минС, колонки.стакан || Math.max(110, ширина * 0.32) + ширЦены))
+      );
+      if (ширКластеров + ширСтакана + минЛ > ширина) {
+        const лишние = ширКластеров + ширСтакана + минЛ - ширина;
+        const сумма = Math.max(1, ширКластеров + ширСтакана);
+        ширКластеров = Math.max(минК, Math.round(ширКластеров - лишние * (ширКластеров / сумма)));
+        ширСтакана = Math.max(минС, ширина - ширКластеров - минЛ);
+      }
+      const xКластеров = 0;
+      const xЛенты = ширКластеров;
       const xСтакана = ширина - ширСтакана;
-      const xКластеров = xСтакана - ширКластеров;
-      const ширЛенты = xКластеров;
+      const ширЛенты = xСтакана - xЛенты;
+      границы = { кластеры: xЛенты, стакан: xСтакана };
       const правПолос = ширина - ширЦены;
 
       // Группируем уровни по строкам экрана: при мелком шаге цены на пиксель приходится несколько уровней.
@@ -229,8 +326,8 @@ export function СтаканТерминала({
       ctx.fillRect(xКластеров, 0, ширКластеров, низ);
       ctx.strokeStyle = "rgba(255,255,255,0.06)";
       ctx.beginPath();
-      ctx.moveTo(xКластеров + 0.5, 0);
-      ctx.lineTo(xКластеров + 0.5, низ);
+      ctx.moveTo(xЛенты + 0.5, 0);
+      ctx.lineTo(xЛенты + 0.5, низ);
       ctx.moveTo(xСтакана + 0.5, 0);
       ctx.lineTo(xСтакана + 0.5, низ);
       if (ширЦены) {
@@ -238,6 +335,15 @@ export function СтаканТерминала({
         ctx.lineTo(правПолос + 0.5, низ);
       }
       ctx.stroke();
+      // Ручки сужения колонок.
+      const ручка = (x: number) => {
+        ctx.fillStyle = "rgba(192,132,252,0.35)";
+        ctx.fillRect(x - 1, ШАПКА_PX + 8, 3, Math.max(12, низ - ШАПКА_PX - 16));
+        ctx.fillStyle = "rgba(226,232,240,0.45)";
+        ctx.fillRect(x - 1, высота / 2 - 10, 3, 20);
+      };
+      ручка(xЛенты);
+      ручка(xСтакана);
 
       // Колонка цены (своя шкала): подложка стороны и цена строки.
       ctx.font = `${Math.min(11, Math.max(9, ряд - 3))}px ui-monospace, SFMono-Regular, monospace`;
@@ -292,7 +398,7 @@ export function СтаканТерминала({
       const yA = y(лучшийA);
       if (yB != null && yA != null) {
         ctx.fillStyle = "rgba(251,191,36,0.08)";
-        ctx.fillRect(xКластеров, Math.min(yA, yB), ширина - xКластеров, Math.abs(yB - yA));
+        ctx.fillRect(0, Math.min(yA, yB), ширина, Math.abs(yB - yA));
       }
       const сейчас = Date.now();
       const последняя = сделки.current.at(-1);
@@ -332,7 +438,7 @@ export function СтаканТерминала({
         if (к === крупныйКластер || (ряд >= 11 && всего >= максКластера * 0.25)) {
           ctx.fillStyle = к === крупныйКластер ? "#fde68a" : "rgba(226,232,240,0.7)";
           ctx.textAlign = "right";
-          ctx.fillText(сокращ(всего), xСтакана - 3, к.y);
+          ctx.fillText(сокращ(всего), xЛенты - 3, к.y);
         }
       }
 
@@ -342,7 +448,7 @@ export function СтаканТерминала({
       for (const с of свежие) {
         const yy = y(с.цена);
         if (yy == null) continue;
-        const x = ширЛенты - 6 - ((сейчас - с.t) / (ЛЕНТА_СЕКУНД * 1000)) * (ширЛенты - 12);
+        const x = xСтакана - 6 - ((сейчас - с.t) / (ЛЕНТА_СЕКУНД * 1000)) * (ширЛенты - 12);
         const r = 1.5 + Math.sqrt(с.usdt / максСделки) * Math.min(16, ширЛенты / 8);
         ctx.beginPath();
         ctx.arc(x, yy, r, 0, Math.PI * 2);
@@ -356,6 +462,53 @@ export function СтаканТерминала({
           ctx.textAlign = "center";
           ctx.fillText(сокращ(с.usdt), x, yy);
         }
+      }
+
+      // Те же линии, что на графике: уровни, наклонки (текущее значение), плотности, ордера.
+      ctx.font = "bold 9px ui-sans-serif, system-ui";
+      ctx.textBaseline = "middle";
+      for (const л of линииRef.current?.() ?? []) {
+        const yy = y(л.цена);
+        if (yy == null || yy < ШАПКА_PX || yy > низ) continue;
+        const yл = Math.round(yy) + 0.5;
+        ctx.strokeStyle = л.цвет;
+        ctx.lineWidth = л.толщина ?? 1;
+        ctx.setLineDash(л.пунктир ? [5, 4] : []);
+        ctx.beginPath();
+        ctx.moveTo(0, yл);
+        ctx.lineTo(ширина, yл);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const w = ctx.measureText(л.подпись).width + 8;
+        ctx.fillStyle = л.цвет;
+        ctx.fillRect(xСтакана - w - 2, yл - 6, w, 12);
+        ctx.fillStyle = "#0a1016";
+        ctx.textAlign = "center";
+        ctx.fillText(л.подпись, xСтакана - w / 2 - 2, yл);
+      }
+
+      // Курсор: строка под мышью, её цена и объём стакана от лучшей цены до неё.
+      if (мышьY != null && ценаПоY && мышьY > ШАПКА_PX && мышьY < низ) {
+        const цена = ценаПоY(мышьY);
+        const yy = y(цена) ?? мышьY;
+        ctx.fillStyle = "rgba(255,255,255,0.07)";
+        ctx.fillRect(0, yy - ряд / 2, ширина, ряд);
+        const вверху = цена >= mid;
+        const сумма = (вверху ? asks.filter(([ц]) => ц <= цена) : bids.filter(([ц]) => ц >= цена)).reduce((с, [ц, о]) => с + ц * о, 0);
+        const доЦены = mid > 0 ? ((цена - mid) / mid) * 100 : 0;
+        const текст = `${форматЦены(цена)} · ${доЦены >= 0 ? "+" : ""}${доЦены.toFixed(2)}% · до неё ${сокращ(сумма)}`;
+        ctx.font = "10px ui-monospace, SFMono-Regular, monospace";
+        const w = ctx.measureText(текст).width + 10;
+        const x = Math.max(xЛенты + 2, xСтакана - w - 4);
+        const yТ = Math.min(низ - 9, Math.max(ШАПКА_PX + 9, yy - ряд / 2 - 9));
+        ctx.fillStyle = "rgba(15,23,32,0.95)";
+        ctx.fillRect(x, yТ - 8, w, 16);
+        ctx.strokeStyle = "rgba(148,163,184,0.35)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, yТ - 7.5, w - 1, 15);
+        ctx.fillStyle = "#e2e8f0";
+        ctx.textAlign = "left";
+        ctx.fillText(текст, x + 5, yТ);
       }
       ctx.restore();
 
@@ -371,8 +524,8 @@ export function СтаканТерминала({
       ctx.fillStyle = "rgba(139,154,171,0.85)";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(`лента ${ЛЕНТА_СЕКУНД}с`, 6, ШАПКА_PX / 2);
-      ctx.fillText(`кластеры ${КЛАСТЕРЫ_МИНУТ}м`, xКластеров + 4, ШАПКА_PX / 2);
+      ctx.fillText(`кластеры ${КЛАСТЕРЫ_МИНУТ}м`, 4, ШАПКА_PX / 2);
+      ctx.fillText(`лента ${ЛЕНТА_СЕКУНД}с`, xЛенты + 4, ШАПКА_PX / 2);
       const спредPct = mid > 0 ? ((лучшийA - лучшийB) / mid) * 100 : 0;
       const устарел = сейчас - книга.current.t > 5_000;
       ctx.fillStyle = устарел ? "#f59e0b" : "rgba(139,154,171,0.85)";
@@ -385,15 +538,22 @@ export function СтаканТерминала({
       window.clearInterval(таймер);
       наблюдатель.disconnect();
       узел.removeEventListener("dblclick", перецентровать);
+      узел.removeEventListener("wheel", колесо);
+      узел.removeEventListener("pointermove", ход);
+      узел.removeEventListener("pointerleave", ушли);
+      узел.removeEventListener("click", клик);
+      узел.removeEventListener("pointerdown", вниз);
+      узел.removeEventListener("pointerup", вверх);
+      узел.removeEventListener("pointercancel", вверх);
     };
-  }, [шкалаRef]);
+  }, [шкалаRef, линииRef]);
 
   return (
     <div
       ref={корень}
       className="терминал-стакан"
       style={раскладка === "справа" || раскладка === "слева" ? { width: размер } : { height: размер }}
-      title="Стакан на 100 уровней · двойной клик — цена по центру"
+      title="Кластеры слева · тяните фиолетовые ручки, чтобы сузить колонки · клик — лимитка/TP/SL (Shift — SL, Ctrl — TP) · колесо — листать · двойной клик — цена по центру"
     >
       <canvas ref={холст} />
     </div>

@@ -40,6 +40,8 @@ button { font: inherit; }
   height: 100dvh;
   display: grid;
   grid-template-rows: auto 1fr;
+  /* Без minmax(0) широкая шапка растягивает колонку шире экрана телефона. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
   overflow: hidden;
@@ -81,6 +83,8 @@ button { font: inherit; }
 .пинг-ок .пинг-точка { background: #4ade80; box-shadow: 0 0 8px #4ade80; }
 .пинг-средне { color: #fcd34d; }
 .пинг-средне .пинг-точка { background: #fbbf24; }
+.пинг-плохо { color: #fda4af; }
+.пинг-плохо .пинг-точка { background: #fb7185; }
 .шапка-счёт {
   display: flex;
   align-items: center;
@@ -111,7 +115,7 @@ button { font: inherit; }
   display: grid;
   gap: 8px;
   overflow: auto;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   -webkit-overflow-scrolling: touch;
 }
 
@@ -929,15 +933,69 @@ button { font: inherit; }
 
 @media (max-width: 800px) {
   .терминал-тело {
-    grid-template-columns: 1fr;
-    grid-template-rows: 1fr auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
   }
   .терминал-боковая {
-    max-height: 28dvh;
+    max-height: 22dvh;
     flex-direction: row;
     overflow-x: auto;
   }
   .терминал-карточка { min-width: 180px; }
+  /* Шапка терминала переносится рядами, а не уезжает за край. */
+  .терминал { padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); }
+  .терминал-шапка { padding: 6px 8px; gap: 4px; }
+  .терминал-верх { gap: 6px 8px; }
+  .терминал-статы { flex: 1 1 100%; order: 2; font-size: 10px; gap: 8px; }
+  .терминал-действия {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    order: 3;
+    margin-left: 0;
+    gap: 4px;
+  }
+  .терминал-позиция { order: 1; }
+  .терминал-поле { height: 26px; padding: 0 6px; }
+  .терминал-поле input { width: 44px; }
+  .терминал-кнопка { height: 26px; padding: 0 8px; }
+  .терминал-таймер { height: 26px; min-width: 38px; padding: 0 6px; }
+  .терминал-закрыть { margin-left: auto; }
+  .терминал-тело { margin-top: 6px; gap: 6px; }
+  .терминал-рабочая[data-раскладка] > .терминал-стакан { max-height: 40%; }
+  .терминал-рабочая[data-раскладка] > .терминал-график { min-height: 45%; }
+  .терминал-инструменты { top: 6px; left: 6px; }
+}
+
+@media (max-width: 699px) {
+  /* Шапка экрана: логотип и кнопки — первой строкой, счёт — второй, с прокруткой вбок при нехватке места. */
+  .шапка-экрана {
+    height: auto;
+    min-height: 40px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 6px 8px;
+  }
+  .шапка-правая {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px 8px;
+    min-width: 0;
+  }
+  .шапка-счёт {
+    order: 10;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    height: auto;
+    gap: 4px 10px;
+    padding: 5px 10px;
+    border-radius: 12px;
+    font-size: 11px;
+  }
+  .шапка-счёт > .шапка-черта { display: none; }
+  .шапка-счёт > span { flex: none; white-space: nowrap; }
+  .карточка { min-height: 46dvh; }
 }
 
 @media (min-width: 700px) {
@@ -963,8 +1021,6 @@ button { font: inherit; }
 
 @media (max-width: 699px) {
   .шапка-экрана {
-    height: 40px;
-    padding: 0 10px;
     border-radius: 12px;
   }
   .тф {
@@ -983,7 +1039,9 @@ button { font: inherit; }
 }
 
 @container (max-width: 400px) {
-  .шапка-статы span:nth-child(n + 2) { display: none; }
+  .шапка-статы { display: none; }
+  .шапка-ряд > .шапка-черта { display: none; }
+  .шапка-тф .тф { min-width: 24px; padding: 0 3px; }
 }
 
 ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -1092,4 +1150,154 @@ button { font: inherit; }
   }
   .история-ряд span:nth-child(4),
   .история-колонки span:nth-child(4) { display: none; }
+}
+
+/* ——— страница Отката ——— */
+.бот-шапка { justify-content: space-between; }
+.бот-марка { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.бот-сетка {
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  align-items: start;
+  -webkit-overflow-scrolling: touch;
+}
+.бот-карта {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 14px 14px 12px;
+  background: #0e151d;
+  border: 1px solid #1e2a36;
+  border-radius: 16px;
+}
+.бот-широкая { grid-column: 1 / -1; }
+.бот-заголовок {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8b9aab;
+}
+.бот-заголовок > span:last-child { letter-spacing: 0; text-transform: none; color: #667588; }
+.бот-заголовок-второй { margin-top: 14px; }
+.бот-цифры {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 10px;
+  margin-bottom: 12px;
+}
+.бот-цифра { min-width: 0; }
+.бот-цифра em {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 10px;
+  font-style: normal;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #667588;
+}
+.бот-цифра b { display: block; font-size: 18px; font-weight: 650; line-height: 1.2; color: #e8eef5; }
+.бот-кривая { width: 100%; height: 120px; display: block; }
+.бот-подпись { margin-top: 8px; font-size: 11px; color: #667588; }
+.бот-таблица { width: 100%; border-collapse: collapse; font-size: 11px; }
+.бот-таблица th {
+  position: sticky;
+  top: 0;
+  padding: 6px 8px;
+  text-align: right;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #64748b;
+  background: #0e151d;
+}
+.бот-таблица th:first-child,
+.бот-таблица th:nth-child(2),
+.бот-таблица td:first-child,
+.бот-таблица td:nth-child(2) { text-align: left; }
+.бот-таблица td { padding: 7px 8px; border-top: 1px solid #18222c; color: #dbe7f2; white-space: nowrap; text-align: right; vertical-align: middle; }
+.бот-скролл { max-height: 320px; overflow: auto; min-height: 0; }
+.бот-монета { font-weight: 650; }
+.бот-мут { color: #8b9aab !important; }
+.бот-плюс { color: #4ade80 !important; }
+.бот-минус { color: #fb7185 !important; }
+.бот-акцент { color: #facc15; }
+.бот-тревога { color: #fb7185; font-weight: 700; }
+.бот-чип {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 15px;
+}
+.бот-чип-лонг { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
+.бот-чип-шорт { background: rgba(244, 63, 94, 0.16); color: #fb7185; }
+.бот-пусто { padding: 12px 0; font-size: 12px; color: #64748b; }
+.бот-ссылка { margin-left: 6px; font-size: 12px; color: #93c5fd; text-decoration: none; white-space: nowrap; }
+.шапка-экрана:has(.бот-метка) .терминал-кнопка,
+.шапка-экрана:has(.бот-метка) .пинг { white-space: nowrap; flex-shrink: 0; }
+@media (max-width: 1180px) {
+  .шапка-экрана:has(.бот-метка) .шапка-правая { gap: 8px; }
+  .шапка-экрана:has(.бот-метка) .шапка-счёт { gap: 6px; padding: 0 8px; }
+}
+.бот-ссылка:hover { color: #bfdbfe; }
+.бот-метка {
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #facc15;
+  background: rgba(250, 204, 21, 0.12);
+}
+.бот-метка-мал { font-size: 9px; font-weight: 500; color: #facc15; }
+.бот-стоп { color: #fda4af; background: #2a1219; }
+.бот-стоп:hover:not(:disabled) { background: #3a1822 !important; }
+.бот-журнал { max-height: 360px; }
+.бот-событие {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 5px 0;
+  border-top: 1px solid #16202a;
+  font-size: 11px;
+  line-height: 16px;
+}
+.бот-время { color: #64748b; }
+.бот-событие-имя { color: #c5d0db; font-weight: 600; }
+.бот-событие-детали { flex-basis: 100%; color: #8b9aab; font-size: 10.5px; overflow-wrap: anywhere; }
+.бот-лог {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+  font-size: 10.5px;
+  line-height: 15px;
+  color: #9fb0c2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.бот-правила { margin: 0; padding-left: 16px; font-size: 12px; line-height: 19px; color: #c5d0db; }
+
+@media (max-width: 900px) {
+  .бот-сетка { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 699px) {
+  .бот-цифры { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; }
+  .бот-цифра b { font-size: 20px; }
+  .бот-карта { padding: 12px; border-radius: 14px; }
+  .бот-шапка { align-items: center; }
+  .бот-шапка .шапка-правая { flex: 1 1 100%; justify-content: space-between; }
+  .бот-таблица { font-size: 12px; }
+  .шапка-экрана:has(.бот-метка) { height: auto; min-height: 44px; flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
 }
