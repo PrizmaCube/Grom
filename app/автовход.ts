@@ -491,6 +491,52 @@ async function логАвто(тело: Record<string, unknown>) {
   }
 }
 
+const защитаУже = new Map<string, number>();
+
+/** Дописать стоп и тейк на уже открытую позицию. Цены — план Digash. */
+export async function дописатьЗащиту(сигнал: {
+  режим: Режим;
+  символ: string;
+  лонг: boolean;
+  колво: number;
+  sl: number;
+  tp: number;
+  dual?: boolean;
+}): Promise<string> {
+  const ключ = `${сигнал.символ}:${сигнал.лонг ? "L" : "S"}:${Math.round(сигнал.sl * 1e6)}:${Math.round(сигнал.tp * 1e6)}`;
+  if (Date.now() - (защитаУже.get(ключ) ?? 0) < 45_000) return "защита уже отправлена";
+  защитаУже.set(ключ, Date.now());
+  const { спека, dual } = await взятьСпеку(сигнал.режим, сигнал.символ);
+  const шаг = спека.шагЦены || 10 ** -Math.max(0, спека.точностьЦены || 6);
+  const sl = округлить(сигнал.sl, шаг);
+  const tp = округлить(сигнал.tp, шаг);
+  const dualMode = сигнал.dual ?? dual;
+  const позиция = dualMode ? (сигнал.лонг ? "LONG" : "SHORT") : "BOTH";
+  const сторона = сигнал.лонг ? "SELL" : "BUY";
+  const qty = Math.abs(сигнал.колво);
+  let ошибка = "";
+  if (sl > 0) {
+    try {
+      await torg(сигнал.режим, { действие: "sl", символ: сигнал.символ, сторона, позиция, цена: sl, колво: qty });
+      await логАвто({ символ: сигнал.символ, событие: "sl_авто", sl, tp });
+    } catch (e) {
+      ошибка = e instanceof Error ? e.message : String(e);
+      await логАвто({ символ: сигнал.символ, событие: "sl_ошибка", ошибка, sl });
+    }
+  }
+  if (tp > 0) {
+    try {
+      await torg(сигнал.режим, { действие: "tp", символ: сигнал.символ, сторона, позиция, цена: tp, колво: qty });
+      await логАвто({ символ: сигнал.символ, событие: "tp_авто", sl, tp });
+    } catch (e) {
+      const текст = e instanceof Error ? e.message : String(e);
+      ошибка = ошибка || текст;
+      await логАвто({ символ: сигнал.символ, событие: "tp_ошибка", ошибка: текст, tp });
+    }
+  }
+  return ошибка;
+}
+
 async function torg(режим: Режим, тело: Record<string, unknown>) {
   const ответ = await fetch(`/api/torg?режим=${режим}`, {
     method: "POST",
