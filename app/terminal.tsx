@@ -812,23 +812,68 @@ export function Терминал({
     [действие, колвоМонет, монета.символ, сторонаПозиции, сохранитьПлан]
   );
 
+  /** Чего не хватает уже стоящему входу или открытой позиции. Авторежим это не отменяет. */
+  const неХватаетЗащиты = useCallback((): "tp" | "sl" | null => {
+    const п = позицииRef.current[0];
+    const сторона = п?.сторона;
+    const естьВход =
+      Boolean(п?.колво) ||
+      ордераRef.current.some((о) => {
+        const роль = рольОрдера(о, сторона);
+        return роль === "лимит" || роль === "стоп";
+      });
+    if (!естьВход) return null;
+    const естьTp = (п?.tp ?? 0) > 0 || ордераRef.current.some((о) => рольОрдера(о, сторона) === "tp" || (о.tp ?? 0) > 0);
+    const естьSl = (п?.sl ?? 0) > 0 || ордераRef.current.some((о) => рольОрдера(о, сторона) === "sl" || (о.sl ?? 0) > 0);
+    if (!естьTp) return "tp";
+    if (!естьSl) return "sl";
+    return null;
+  }, []);
+  const неХватаетRef = useRef(неХватаетЗащиты);
+  неХватаетRef.current = неХватаетЗащиты;
+
   const выставитьЗащиту = useCallback(
     async (вид: "tp" | "sl", цена: number) => {
       const п = позицииRef.current[0];
       if (!п) {
-        // Нет позиции: сохраняем план и рисуем линию — при входе ордера уйдут на биржу.
+        const лимит = ордераRef.current.find((о) => рольОрдера(о) === "лимит" && о.цена > 0);
+        if (лимит) {
+          const лонг = лимит.сторона === "BUY";
+          const tp = вид === "tp" ? цена : лимит.tp || планTpRef.current;
+          const sl = вид === "sl" ? цена : лимит.sl || планSlRef.current;
+          if (вид === "tp" && ((лонг && цена <= лимит.цена) || (!лонг && цена >= лимит.цена))) {
+            setОшибка(лонг ? "TP выше лимитки Long" : "TP ниже лимитки Short");
+            return false;
+          }
+          if (вид === "sl" && ((лонг && цена >= лимит.цена) || (!лонг && цена <= лимит.цена))) {
+            setОшибка(лонг ? "SL ниже лимитки Long" : "SL выше лимитки Short");
+            return false;
+          }
+          const ответ = await действие({
+            действие: "замена",
+            id: лимит.id,
+            сторона: лимит.сторона,
+            позиция: лимит.позиция,
+            тип: "LIMIT",
+            цена: лимит.цена,
+            колво: лимит.колво,
+            tp: tp > 0 ? tp : undefined,
+            sl: sl > 0 ? sl : undefined,
+          });
+          if (!ответ) return false;
+          const след = ордераRef.current.map((о) => (о.id === лимит.id ? { ...о, tp: tp > 0 ? tp : о.tp, sl: sl > 0 ? sl : о.sl } : о));
+          ордераRef.current = след;
+          setОрдера(след);
+          нарисоватьЛинииRef.current();
+          setОшибка("");
+          шагКликовRef.current = неХватаетЗащиты() ?? "вход";
+          if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
+          return true;
+        }
         if (вид === "tp") сохранитьПлан(цена, планSlRef.current);
         else сохранитьПлан(планTpRef.current, цена);
         нарисоватьЛинииRef.current();
-        const естьВход = ордераRef.current.some((о) => {
-          const роль = рольОрдера(о);
-          return роль === "лимит" || роль === "стоп";
-        });
-        setОшибка(
-          естьВход
-            ? `${вид.toUpperCase()} ${форматЦены(цена)} · встанет после открытия позиции`
-            : `${вид.toUpperCase()} ${форматЦены(цена)} · поставьте вход ЛКМ`
-        );
+        setОшибка(`${вид.toUpperCase()} ${форматЦены(цена)} · поставьте вход ЛКМ`);
         шагКликовRef.current = вид === "tp" ? "sl" : "вход";
         if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[шагКликовRef.current];
         return true;
@@ -889,7 +934,7 @@ export function Терминал({
       }
       return false;
     },
-    [действие, сохранитьПлан, проверкаTpSlРынок]
+    [действие, сохранитьПлан, проверкаTpSlРынок, неХватаетЗащиты]
   );
 
   const отменить = useCallback(
@@ -1175,11 +1220,15 @@ export function Терминал({
       const ц = округлитьЦену(цена);
       if (кнопки.shift) void выставитьЗащитуRef.current("sl", ц);
       else if (кнопки.ctrl) void выставитьЗащитуRef.current("tp", ц);
-      else if (шагКликовRef.current === "вход") void выставитьЛимитRef.current(ц);
-      else if (шагКликовRef.current === "tp") void выставитьЗащитуRef.current("tp", ц);
-      else void выставитьЗащитуRef.current("sl", ц);
+      else {
+        const нужно = неХватаетЗащиты();
+        if (нужно) void выставитьЗащитуRef.current(нужно, ц);
+        else if (шагКликовRef.current === "вход") void выставитьЛимитRef.current(ц);
+        else if (шагКликовRef.current === "tp") void выставитьЗащитуRef.current("tp", ц);
+        else void выставитьЗащитуRef.current("sl", ц);
+      }
     },
-    [округлитьЦену]
+    [округлитьЦену, неХватаетЗащиты]
   );
   const отменитьRef = useRef(отменить);
   const отправитьЗаменуRef = useRef(отправитьЗамену);
@@ -1206,6 +1255,13 @@ export function Терминал({
   useEffect(() => {
     нарисоватьЛинии();
   }, [ордера, позиции, монета.цена, планTp, планSl, нарисоватьЛинии]);
+
+  useEffect(() => {
+    const нужно = неХватаетЗащиты();
+    if (!нужно || шагКликовRef.current === нужно) return;
+    шагКликовRef.current = нужно;
+    if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[нужно];
+  }, [ордера, позиции, неХватаетЗащиты]);
 
   // Стираем локальный план, когда на бирже уже есть живой TP/SL.
   useEffect(() => {
@@ -2025,9 +2081,10 @@ export function Терминал({
           void выставитьЗащитуRef.current("tp", кПлотности(цена, y, "tp"));
           return;
         }
-        const шаг = шагКликовRef.current;
-        if (шаг === "вход") void выставитьЛимитRef.current(кПлотности(цена, y, "вход"));
-        else if (шаг === "tp") void выставитьЗащитуRef.current("tp", кПлотности(цена, y, "tp"));
+        const нужно = неХватаетRef.current();
+        if (нужно) void выставитьЗащитуRef.current(нужно, кПлотности(цена, y, нужно));
+        else if (шагКликовRef.current === "вход") void выставитьЛимитRef.current(кПлотности(цена, y, "вход"));
+        else if (шагКликовRef.current === "tp") void выставитьЗащитуRef.current("tp", кПлотности(цена, y, "tp"));
         else void выставитьЗащитуRef.current("sl", кПлотности(цена, y, "sl"));
       });
     })();

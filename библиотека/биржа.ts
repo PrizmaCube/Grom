@@ -907,6 +907,8 @@ export async function переставитьОрдер(режим: Режим, �
   if (лимит) {
     новый.price = параметры.price;
     новый.timeInForce = параметры.timeInForce ?? "GTC";
+    if (параметры.takeProfit) новый.takeProfit = параметры.takeProfit;
+    if (параметры.stopLoss) новый.stopLoss = параметры.stopLoss;
   } else {
     новый.stopPrice = параметры.stopPrice ?? параметры.price;
   }

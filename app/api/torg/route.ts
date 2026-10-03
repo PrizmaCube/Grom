@@ -166,6 +166,8 @@ export async function POST(запрос: NextRequest) {
     if (действие === "замена") {
       const тип = String(тело.тип ?? "LIMIT");
       const лимит = тип === "LIMIT";
+      const tp = Number(тело.tp);
+      const sl = Number(тело.sl);
       const данные = await переставитьОрдер(режим, {
         symbol: символ,
         cancelOrderId: String(тело.id ?? ""),
@@ -176,7 +178,11 @@ export async function POST(запрос: NextRequest) {
         price: лимит ? тело.цена : undefined,
         stopPrice: лимит ? undefined : тело.цена,
         timeInForce: лимит ? "GTC" : undefined,
-        workingType: лимит ? undefined : "CONTRACT_PRICE",
+        workingType: "CONTRACT_PRICE",
+        ...(tp > 0
+          ? { takeProfit: { type: "TAKE_PROFIT_MARKET", stopPrice: tp, workingType: "CONTRACT_PRICE" } }
+          : {}),
+        ...(sl > 0 ? { stopLoss: { type: "STOP_MARKET", stopPrice: sl, workingType: "CONTRACT_PRICE" } } : {}),
       });
       return NextResponse.json({ ок: true, данные, ордер: данные });
     }
