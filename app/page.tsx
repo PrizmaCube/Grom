@@ -2035,6 +2035,9 @@ export default function Страница() {
   }, [режим]);
 
   const pnlИстории = сделки.reduce((сумма, с) => сумма + чистыйPnl(с), 0);
+  const сСуток = Date.now() - 24 * 60 * 60 * 1000;
+  const сделкиСуток = сделки.filter((с) => с.время >= сСуток);
+  const pnlСуток = сделкиСуток.reduce((сумма, с) => сумма + чистыйPnl(с), 0);
   const сделкиСессии = сессияС ? сделки.filter((с) => с.время >= сессияС) : [];
   const pnlСессии = сделкиСессии.reduce((сумма, с) => сумма + чистыйPnl(с), 0);
   const сброситьСессию = () => {
@@ -2175,6 +2178,13 @@ export default function Страница() {
               <em>PnL всё</em>{" "}
               <b className={pnlПоказать == null ? "" : pnlПоказать >= 0 ? "text-emerald-400" : "text-rose-400"}>
                 {pnlПоказать == null ? "—" : форматPnl(pnlПоказать)}
+              </b>
+            </span>
+            <span className="шапка-черта" aria-hidden="true" />
+            <span title={`Закрытые сделки за 24 часа: ${сделкиСуток.length} шт. Комиссия уже внутри.`}>
+              <em>24ч</em>{" "}
+              <b className={историяГрузим && !сделки.length ? "" : pnlСуток > 0 ? "text-emerald-400" : pnlСуток < 0 ? "text-rose-400" : ""}>
+                {историяГрузим && !сделки.length ? "—" : форматPnl(pnlСуток)}
               </b>
             </span>
             <span className="шапка-черта" aria-hidden="true" />
