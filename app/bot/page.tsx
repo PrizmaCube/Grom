@@ -23,7 +23,8 @@ type Данные = {
   режим: Режим;
   процесс: { работает: boolean; pid: number; запущен: number; желаемо: boolean; статус: СтатусБота | null; пульсСвежий: boolean };
   настройки: {
-    параметры: { быстрая: number; медленная: number; стоп: number; цель: number; макс: number };
+    параметры?: { быстрая: number; медленная: number; стоп: number; цель: number; макс: number };
+    база?: { часы: number };
     риск: number;
     слотов: number;
     плечо: number;
@@ -57,6 +58,25 @@ function форматPnl(x: number, знаков = 2): string {
 }
 
 const классPnl = (x: number) => (x > 0 ? "бот-плюс" : x < 0 ? "бот-минус" : "");
+const классИтога = (x: number) => (x > 0 ? "бот-сделка-плюс" : x < 0 ? "бот-сделка-минус" : "");
+
+function ИконкаМонеты({ символ }: { символ: string }) {
+  const база = символ.replace(/-USDT$/i, "").replace(/^1000+/, "");
+  const [есть, setЕсть] = useState(true);
+  if (!есть) {
+    return <span className="бот-значок">{база.slice(0, 2)}</span>;
+  }
+  return <img src={`/crypto-icons/${база.toLowerCase()}.svg`} alt="" className="бот-иконка" onError={() => setЕсть(false)} />;
+}
+
+function ИмяМонеты({ символ }: { символ: string }) {
+  return (
+    <span className="бот-имя">
+      <ИконкаМонеты символ={символ} />
+      <b>{символ.replace(/-USDT$/i, "")}</b>
+    </span>
+  );
+}
 
 function рольОрдера(о: Ордер): "вход" | "стоп" | "тейк" | "другое" {
   const т = о.тип.toUpperCase();
@@ -84,26 +104,6 @@ function Кривая({ точки }: { точки: { t: number; v: number }[] }
       <path d={`${путь} L${Ш},${y(0)} L0,${y(0)} Z`} fill={цвет} opacity="0.08" />
       <path d={путь} fill="none" stroke={цвет} strokeWidth="2" vectorEffect="non-scaling-stroke" />
     </svg>
-  );
-}
-
-function СобытиеЖурнала({ з }: { з: Record<string, unknown> }) {
-  const { t, режим: _р, событие, символ, ...остальное } = з;
-  void _р;
-  const текст = String(событие ?? "");
-  const важное = /ВНИМАНИЕ|ошибка/i.test(текст) ? "бот-минус" : /сделка закрыта|лимитка выставлена|позиция открыта/.test(текст) ? "бот-акцент" : "";
-  const детали = Object.entries(остальное)
-    .filter(([, v]) => v != null && typeof v !== "object")
-    .slice(0, 8)
-    .map(([к, v]) => `${к}: ${v}`)
-    .join(" · ");
-  return (
-    <div className="бот-событие">
-      <span className="бот-время числа">{форматВремени(Date.parse(String(t)))}</span>
-      <span className={`бот-событие-имя ${важное}`}>{текст}</span>
-      {символ ? <b>{String(символ).replace("-USDT", "")}</b> : null}
-      <span className="бот-событие-детали числа">{детали}</span>
-    </div>
   );
 }
 
@@ -251,13 +251,14 @@ export default function СтраницаБота() {
             className="терминал-кнопка"
             disabled={!жив || Boolean(занят)}
             title="Пересчитать отбор систематических монет сейчас (занимает ~10 минут)"
+            suppressHydrationWarning
             onClick={() => void действие("переотбор")}
           >
             ↻ отбор
           </button>
           <div className="flex h-7 items-center gap-2">
             <span className={`text-xs ${режим === "demo" ? "text-white" : "text-slate-500"}`}>Demo</span>
-            <button className={`тумблер ${режим === "live" ? "тумблер-он" : ""}`} aria-label="режим" onClick={переключитьРежим}>
+            <button className={`тумблер ${режим === "live" ? "тумблер-он" : ""}`} aria-label="режим" suppressHydrationWarning onClick={переключитьРежим}>
               <span className="тумблер-ручка" />
             </button>
             <span className={`text-xs ${режим === "live" ? "text-white" : "text-slate-500"}`}>Real</span>
@@ -270,7 +271,7 @@ export default function СтраницаБота() {
           <div className="терминал-ошибка бот-широкая">{ошибка ?? `Биржа: ${данные?.биржа.ошибка}`}</div>
         ) : null}
 
-        <div className="бот-карта">
+        <div className="бот-карта бот-итоги">
           <div className="бот-заголовок">
             <span>Итоги</span>
             <span className="числа">{с ? `${с.сделок} сделок` : ""}</span>
@@ -317,7 +318,7 @@ export default function СтраницаБота() {
           ) : null}
         </div>
 
-        <div className="бот-карта">
+        <div className="бот-карта бот-позиции">
           <div className="бот-заголовок">
             <span>Открытые позиции</span>
             <span className="числа">
@@ -326,7 +327,30 @@ export default function СтраницаБота() {
           </div>
           {позиции.length ? (
             <div className="бот-скролл">
-              <table className="бот-таблица числа">
+              <div className="бот-моб">
+                {позиции.map((x) => {
+                  const з = защита.get(x.символ);
+                  const long = /LONG/i.test(x.сторона) || (x.сторона === "BOTH" && x.колво > 0);
+                  return (
+                    <div key={`${x.символ}-${x.сторона}`} className="бот-карточка-ряда числа">
+                      <div className="бот-карточка-верх">
+                        <ИмяМонеты символ={x.символ} />
+                        <span className={`бот-чип ${long ? "бот-чип-лонг" : "бот-чип-шорт"}`}>{long ? "LONG" : "SHORT"}</span>
+                        <b className={классPnl(x.pnl)}>{форматPnl(x.pnl, 3)}</b>
+                      </div>
+                      <div className="бот-карточка-низ">
+                        <span>вход {форматЦены(x.средняя)}</span>
+                        <span className={з?.стоп ? "бот-минус" : "бот-тревога"}>стоп {з?.стоп ? форматЦены(з.стоп) : "нет"}</span>
+                        <span className="бот-плюс">тейк {з?.тейк ? форматЦены(з.тейк) : "—"}</span>
+                        <span>
+                          {x.свечей ?? "—"}/{данные?.настройки.база?.часы ?? данные?.настройки.параметры?.макс ?? 336}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <table className="бот-таблица бот-пк числа">
                 <thead>
                   <tr>
                     <th>Монета</th>
@@ -343,7 +367,9 @@ export default function СтраницаБота() {
                     const long = /LONG/i.test(x.сторона) || (x.сторона === "BOTH" && x.колво > 0);
                     return (
                       <tr key={`${x.символ}-${x.сторона}`}>
-                        <td className="бот-монета">{x.символ.replace("-USDT", "")}</td>
+                        <td className="бот-монета">
+                          <ИмяМонеты символ={x.символ} />
+                        </td>
                         <td>
                           <span className={`бот-чип ${long ? "бот-чип-лонг" : "бот-чип-шорт"}`}>{long ? "LONG" : "SHORT"}</span>
                         </td>
@@ -353,7 +379,7 @@ export default function СтраницаБота() {
                           <span className="бот-плюс">{з?.тейк ? форматЦены(з.тейк) : "—"}</span>
                         </td>
                         <td>
-                          {x.свечей ?? "—"}/{данные?.настройки.параметры.макс ?? 48}
+                          {x.свечей ?? "—"}/{данные?.настройки.база?.часы ?? данные?.настройки.параметры?.макс ?? 336}
                         </td>
                         <td className={классPnl(x.pnl)}>{форматPnl(x.pnl, 3)}</td>
                       </tr>
@@ -372,7 +398,21 @@ export default function СтраницаБота() {
           </div>
           {лимитки.length ? (
             <div className="бот-скролл">
-              <table className="бот-таблица числа">
+              <div className="бот-моб">
+                {лимитки.map((о) => (
+                  <div key={о.id} className="бот-карточка-ряда числа">
+                    <div className="бот-карточка-верх">
+                      <ИмяМонеты символ={о.символ} />
+                      <span className={`бот-чип ${о.сторона === "BUY" ? "бот-чип-лонг" : "бот-чип-шорт"}`}>{о.сторона === "BUY" ? "LONG" : "SHORT"}</span>
+                      <b>{форматЦены(о.цена)}</b>
+                    </div>
+                    <div className="бот-карточка-низ">
+                      <span>кол-во {о.колво}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <table className="бот-таблица бот-пк числа">
                 <thead>
                   <tr>
                     <th>Монета</th>
@@ -384,7 +424,9 @@ export default function СтраницаБота() {
                 <tbody>
                   {лимитки.map((о) => (
                     <tr key={о.id}>
-                      <td className="бот-монета">{о.символ.replace("-USDT", "")}</td>
+                      <td className="бот-монета">
+                        <ИмяМонеты символ={о.символ} />
+                      </td>
                       <td>
                         <span className={`бот-чип ${о.сторона === "BUY" ? "бот-чип-лонг" : "бот-чип-шорт"}`}>{о.сторона === "BUY" ? "LONG" : "SHORT"}</span>
                       </td>
@@ -403,14 +445,28 @@ export default function СтраницаБота() {
           ) : null}
         </div>
 
-        <div className="бот-карта">
+        <div className="бот-карта бот-монеты">
           <div className="бот-заголовок">
             <span>Отобранные монеты</span>
             <span className="числа">{данные?.отбор ? `${данные.отбор.монеты.length} шт · ${форматВремени(данные.отбор.время * 1000)}` : "ещё не отобраны"}</span>
           </div>
           {данные?.отбор?.монеты.length ? (
             <div className="бот-скролл">
-              <table className="бот-таблица числа">
+              <div className="бот-монеты-сетка бот-моб числа">
+                {данные.отбор.монеты.map((м) => {
+                  const есть = позиции.some((x) => x.символ === м.символ);
+                  const лимит = лимитки.some((о) => о.символ === м.символ);
+                  return (
+                    <div key={м.символ} className="бот-монета-чип">
+                      <ИконкаМонеты символ={м.символ} />
+                      <b>{м.символ.replace("-USDT", "")}</b>
+                      <span>{м.t.toFixed(2)}</span>
+                      {есть ? <i className="бот-плюс">поз</i> : лимит ? <i>лим</i> : null}
+                    </div>
+                  );
+                })}
+              </div>
+              <table className="бот-таблица бот-пк числа">
                 <thead>
                   <tr>
                     <th>#</th>
@@ -428,7 +484,7 @@ export default function СтраницаБота() {
                       <tr key={м.символ}>
                         <td className="бот-мут">{i + 1}</td>
                         <td className="бот-монета">
-                          {м.символ.replace("-USDT", "")}
+                          <ИмяМонеты символ={м.символ} />
                           {есть ? <span className="бот-метка-мал бот-плюс"> позиция</span> : ждёт ? <span className="бот-метка-мал"> лимитка</span> : null}
                         </td>
                         <td>{м.t.toFixed(2)}</td>
@@ -446,14 +502,33 @@ export default function СтраницаБота() {
           {следующийОтбор ? <div className="бот-подпись">следующий отбор: {форматВремени(следующийОтбор)}</div> : null}
         </div>
 
-        <div className="бот-карта бот-широкая">
+        <div className="бот-карта бот-широкая бот-сделки">
           <div className="бот-заголовок">
             <span>Закрытые сделки</span>
             <span className="числа">{данные?.сделки.length ?? 0}</span>
           </div>
           {данные?.сделки.length ? (
             <div className="бот-скролл">
-              <table className="бот-таблица числа">
+              <div className="бот-моб">
+                {данные.сделки.map((x) => (
+                  <div key={x.id} className={`бот-карточка-ряда числа ${классИтога(x.чистый)}`}>
+                    <div className="бот-карточка-верх">
+                      <span className="бот-мут">{форматВремени(x.закрыта)}</span>
+                      <ИмяМонеты символ={x.символ} />
+                      <span className={`бот-чип ${x.сторона === "LONG" ? "бот-чип-лонг" : "бот-чип-шорт"}`}>{x.сторона}</span>
+                      <b className={классPnl(x.чистый)}>{форматPnl(x.чистый, 3)}</b>
+                    </div>
+                    <div className="бот-карточка-низ">
+                      <span>
+                        {форматЦены(x.вход)} → {форматЦены(x.выход)}
+                      </span>
+                      <span>{x.причина}</span>
+                      <span>R {x.r != null ? форматPnl(x.r) : "—"}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <table className="бот-таблица бот-пк числа">
                 <thead>
                   <tr>
                     <th>Закрыта</th>
@@ -470,9 +545,11 @@ export default function СтраницаБота() {
                 </thead>
                 <tbody>
                   {данные.сделки.map((x) => (
-                    <tr key={x.id}>
+                    <tr key={x.id} className={классИтога(x.чистый)}>
                       <td className="бот-мут">{форматВремени(x.закрыта)}</td>
-                      <td className="бот-монета">{x.символ.replace("-USDT", "")}</td>
+                      <td className="бот-монета">
+                        <ИмяМонеты символ={x.символ} />
+                      </td>
                       <td>
                         <span className={`бот-чип ${x.сторона === "LONG" ? "бот-чип-лонг" : "бот-чип-шорт"}`}>{x.сторона}</span>
                       </td>
@@ -493,52 +570,7 @@ export default function СтраницаБота() {
               </table>
             </div>
           ) : (
-            <div className="бот-пусто">Закрытых сделок пока нет. Каждая пишется с чистым PnL с биржи.</div>
-          )}
-        </div>
-
-        <div className="бот-карта">
-          <div className="бот-заголовок">
-            <span>Журнал</span>
-            <span className="числа">{данные?.журнал.length ?? 0}</span>
-          </div>
-          <div className="бот-скролл бот-журнал">
-            {данные?.журнал.length ? данные.журнал.map((з, i) => <СобытиеЖурнала key={i} з={з} />) : <div className="бот-пусто">Пусто</div>}
-          </div>
-        </div>
-
-        <div className="бот-карта">
-          <div className="бот-заголовок">
-            <span>Лог процесса</span>
-            <span className="числа">{п?.pid ? `pid ${п.pid}${жив ? "" : " (не работает)"}` : ""}</span>
-          </div>
-          <pre className="бот-лог">{данные?.лог.length ? данные.лог.join("\n") : "лог пуст"}</pre>
-        </div>
-
-        <div className="бот-карта">
-          <div className="бот-заголовок">
-            <span>Стратегия</span>
-          </div>
-          {данные ? (
-            <ul className="бот-правила">
-              <li>
-                Таймфрейм 1h. Тренд: EMA{данные.настройки.параметры.быстрая} {">"} EMA{данные.настройки.параметры.медленная} — только лонг, ниже — только шорт.
-              </li>
-              <li>Вход: лимитка на откат к EMA{данные.настройки.параметры.быстрая}, живёт одну свечу, переставляется каждый час.</li>
-              <li>
-                Стоп {данные.настройки.параметры.стоп} ATR, тейк {данные.настройки.параметры.цель} ATR — прикреплены к ордеру на бирже.
-              </li>
-              <li>Выход по времени: через {данные.настройки.параметры.макс} свечей по рынку.</li>
-              <li>
-                Риск {(данные.настройки.риск * 100).toFixed(1)}% депозита на сделку, до {данные.настройки.слотов} позиций, плечо ×{данные.настройки.плечо}.
-              </li>
-              <li>
-                Отбор: топ-{данные.настройки.отбор.монет} по обороту, t {">"} {данные.настройки.отбор.порогT} за {данные.настройки.отбор.окноДней} дней, раз в{" "}
-                {данные.настройки.отбор.каждыеДней} дней.
-              </li>
-            </ul>
-          ) : (
-            <div className="бот-пусто">загрузка…</div>
+            <div className="бот-пусто">Закрытых сделок пока нет</div>
           )}
         </div>
       </section>

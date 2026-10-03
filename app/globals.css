@@ -1153,26 +1153,51 @@ button { font: inherit; }
 }
 
 /* ——— страница Отката ——— */
-.бот-шапка { justify-content: space-between; }
-.бот-марка { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.бот-шапка {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  height: auto;
+  min-height: 48px;
+  padding: 8px 12px;
+  overflow: visible;
+}
+.бот-марка { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.бот-шапка .шапка-правая { gap: 10px; min-width: 0; flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; }
+.бот-шапка .шапка-счёт { gap: 12px 16px; height: auto; flex-wrap: wrap; justify-content: flex-end; }
+.бот-шапка .шапка-счёт em,
+.бот-шапка .шапка-счёт b { white-space: nowrap; }
 .бот-сетка {
   min-height: 0;
-  overflow: auto;
+  height: 100%;
+  overflow: hidden;
   display: grid;
   gap: 10px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-content: start;
-  align-items: start;
-  -webkit-overflow-scrolling: touch;
+  grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.8fr);
+  grid-template-rows: auto minmax(0, 1fr) minmax(120px, 0.72fr);
+  grid-template-areas:
+    "итоги итоги"
+    "позиции монеты"
+    "сделки сделки";
+  align-items: stretch;
 }
+.бот-итоги { grid-area: итоги; }
+.бот-позиции { grid-area: позиции; }
+.бот-монеты { grid-area: монеты; }
+.бот-сделки { grid-area: сделки; }
 .бот-карта {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
   padding: 14px 14px 12px;
   background: #0e151d;
-  border: 1px solid #1e2a36;
-  border-radius: 16px;
+  border: 1px solid #243140;
+  border-radius: 18px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
 }
 .бот-широкая { grid-column: 1 / -1; }
 .бот-заголовок {
@@ -1190,9 +1215,9 @@ button { font: inherit; }
 .бот-заголовок-второй { margin-top: 14px; }
 .бот-цифры {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px 10px;
-  margin-bottom: 12px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin-bottom: 8px;
 }
 .бот-цифра { min-width: 0; }
 .бот-цифра em {
@@ -1204,8 +1229,8 @@ button { font: inherit; }
   text-transform: uppercase;
   color: #667588;
 }
-.бот-цифра b { display: block; font-size: 18px; font-weight: 650; line-height: 1.2; color: #e8eef5; }
-.бот-кривая { width: 100%; height: 120px; display: block; }
+.бот-цифра b { display: block; font-size: 16px; font-weight: 650; line-height: 1.15; color: #e8eef5; }
+.бот-кривая { width: 100%; height: 56px; display: block; }
 .бот-подпись { margin-top: 8px; font-size: 11px; color: #667588; }
 .бот-таблица { width: 100%; border-collapse: collapse; font-size: 11px; }
 .бот-таблица th {
@@ -1225,8 +1250,40 @@ button { font: inherit; }
 .бот-таблица td:first-child,
 .бот-таблица td:nth-child(2) { text-align: left; }
 .бот-таблица td { padding: 7px 8px; border-top: 1px solid #18222c; color: #dbe7f2; white-space: nowrap; text-align: right; vertical-align: middle; }
-.бот-скролл { max-height: 320px; overflow: auto; min-height: 0; }
+.бот-скролл { flex: 1; min-height: 0; overflow: auto; }
+.бот-моб { display: none; flex-direction: column; }
+.бот-карточка-ряда { display: flex; flex-direction: column; gap: 3px; padding: 8px 0; border-top: 1px solid #18222c; }
+.бот-карточка-верх { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.бот-карточка-верх b:last-child { margin-left: auto; }
+.бот-карточка-низ { display: flex; flex-wrap: wrap; gap: 4px 10px; color: #8b9aab; font-size: 12px; }
+.бот-монета-чип { display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 3px 0; font-size: 13px; }
+.бот-монета-чип b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.бот-монета-чип span { margin-left: auto; color: #8b9aab; }
+.бот-монета-чип i { font-style: normal; font-size: 10px; color: #facc15; }
 .бот-монета { font-weight: 650; }
+.бот-имя { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.бот-имя b { font-weight: 650; }
+.бот-иконка { width: 18px; height: 18px; flex: none; border-radius: 99px; background: #18222c; object-fit: cover; }
+.бот-значок {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 99px;
+  background: #243140;
+  color: #dbe7f2;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.бот-сделка-плюс { background: rgba(34, 197, 94, 0.08); box-shadow: inset 3px 0 0 #22c55e; padding-left: 10px; }
+.бот-сделка-минус { background: rgba(244, 63, 94, 0.08); box-shadow: inset 3px 0 0 #f43f5e; padding-left: 10px; }
+.бот-таблица tr.бот-сделка-плюс td { background: rgba(34, 197, 94, 0.08); }
+.бот-таблица tr.бот-сделка-минус td { background: rgba(244, 63, 94, 0.08); }
+.бот-таблица tr.бот-сделка-плюс td:first-child { box-shadow: inset 3px 0 0 #22c55e; }
+.бот-таблица tr.бот-сделка-минус td:first-child { box-shadow: inset 3px 0 0 #f43f5e; }
 .бот-мут { color: #8b9aab !important; }
 .бот-плюс { color: #4ade80 !important; }
 .бот-минус { color: #fb7185 !important; }
@@ -1289,15 +1346,47 @@ button { font: inherit; }
 }
 .бот-правила { margin: 0; padding-left: 16px; font-size: 12px; line-height: 19px; color: #c5d0db; }
 
-@media (max-width: 900px) {
-  .бот-сетка { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 1100px) {
+  .бот-цифры { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .бот-шапка .шапка-счёт { flex: 1 1 100%; justify-content: space-between; }
 }
-@media (max-width: 699px) {
-  .бот-цифры { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; }
-  .бот-цифра b { font-size: 20px; }
-  .бот-карта { padding: 12px; border-radius: 14px; }
-  .бот-шапка { align-items: center; }
+@media (max-width: 760px) {
+  html:has(.бот-шапка),
+  body:has(.бот-шапка) {
+    height: auto;
+    overflow: auto;
+  }
+  .страница:has(.бот-шапка) {
+    height: auto;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-y: visible;
+  }
+  .бот-сетка, .бот-карта, .бот-скролл, .бот-моб, .бот-карточка-ряда, .бот-карточка-верх, .бот-карточка-низ {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .бот-сетка {
+    overflow: visible;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-template-areas:
+      "итоги"
+      "позиции"
+      "сделки"
+      "монеты";
+  }
+  .бот-скролл { max-height: none; overflow: visible; flex: none; }
+  .бот-пк { display: none !important; }
+  .бот-моб { display: flex; flex-direction: column; }
+  .бот-монеты-сетка.бот-моб { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  .бот-цифры { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .бот-цифра b { font-size: 18px; }
+  .бот-кривая { height: 72px; }
+  .бот-карта { height: auto; overflow: visible; padding: 12px; border-radius: 14px; }
+  .бот-шапка { align-items: stretch; }
   .бот-шапка .шапка-правая { flex: 1 1 100%; justify-content: space-between; }
-  .бот-таблица { font-size: 12px; }
-  .шапка-экрана:has(.бот-метка) { height: auto; min-height: 44px; flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
+  .бот-шапка .шапка-счёт { flex: 1 1 100%; justify-content: space-between; }
+  .шапка-экрана:has(.бот-метка) { height: auto; flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
 }
