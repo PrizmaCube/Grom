@@ -2,6 +2,7 @@ import crypto from "crypto";
 import fs from "fs";
 import net from "net";
 import path from "path";
+import { защитаИзСырого } from "./защита";
 import { плотностиИзГлубины, type ПлотностьСтакана } from "./стакан";
 
 export type { ПлотностьСтакана };
@@ -545,6 +546,10 @@ export type ОрдерБиржи = {
   тип: string;
   цена: number;
   стоп: number;
+  /** Тейк, прикреплённый к лимитке. */
+  tp: number;
+  /** Стоп, прикреплённый к лимитке. */
+  sl: number;
   колво: number;
   статус: string;
 };
@@ -597,6 +602,7 @@ function разобратьОрдер(сырой: Record<string, unknown>): Ор
     тип: String(сырой.type ?? сырой.o ?? "LIMIT"),
     цена: число(сырой.price ?? сырой.p),
     стоп: число(сырой.stopPrice ?? сырой.sp),
+    ...защитаИзСырого(сырой),
     колво: число(сырой.origQty ?? сырой.q ?? сырой.quantity),
     статус: String(сырой.status ?? сырой.X ?? "NEW"),
   };

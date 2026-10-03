@@ -20,6 +20,7 @@ import {
   АВТО_ПЛЕЧО,
   АВТО_ДОЛЯ_БАЛАНСА,
 } from "./автовход";
+import { защитаИзСырого } from "@/библиотека/защита";
 import { плотностиИзГлубины, ПЛОТНОСТЕЙ_НА_ГРАФИКЕ, топПлотностейДляГрафика, type ПлотностьСтакана } from "@/библиотека/стакан";
 import { найтиНаклонныеУровни, точкиНаклона } from "@/библиотека/наклоны";
 
@@ -209,6 +210,7 @@ function ордерИзWs(сырой: Record<string, unknown>): ОрдерТер
     тип: String(сырой.type ?? сырой.o ?? "LIMIT"),
     цена: числоСчёта(сырой.price ?? сырой.p),
     стоп: числоСчёта(сырой.stopPrice ?? сырой.sp),
+    ...защитаИзСырого(сырой),
     колво: числоСчёта(сырой.origQty ?? сырой.q ?? сырой.quantity),
     статус: String(сырой.status ?? сырой.X ?? сырой.x ?? "NEW"),
   };
@@ -766,6 +768,8 @@ function Карточка({
       if (роль === "лимит" || роль === "стоп") {
         const имя = роль === "стоп" ? (о.сторона === "BUY" ? "Stop Buy" : "Stop Sell") : о.сторона === "BUY" ? "Buy" : "Sell";
         добавить(`ord-${о.id}`, цена, о.сторона === "BUY" ? "#38bdf8" : "#fb923c", `${имя} ${форматЦены(цена)}`, 2);
+        if ((о.tp ?? 0) > 0) добавить(`ord-${о.id}-tp`, о.tp!, "#22c55e", `TP ${форматЦены(о.tp!)}`, 0);
+        if ((о.sl ?? 0) > 0) добавить(`ord-${о.id}-sl`, о.sl!, "#f43f5e", `SL ${форматЦены(о.sl!)}`, 0);
       } else if (роль === "tp") добавить(`ord-${о.id}`, цена, "#22c55e", `TP ${форматЦены(цена)}`, 2);
       else if (роль === "sl") добавить(`ord-${о.id}`, цена, "#f43f5e", `SL ${форматЦены(цена)}`, 2);
     }
@@ -846,6 +850,23 @@ function Карточка({
         priceLineStyle: 2,
         lastPriceAnimation: LastPriceAnimationMode.OnDataUpdate,
         priceFormat: { type: "price", ...формат },
+      });
+      свечи.applyOptions({
+        autoscaleInfoProvider: (база) => {
+          const info = база();
+          const цены = [
+            ...ордераКарточкиRef.current.flatMap((о) => [о.tp ?? 0, о.sl ?? 0]),
+            позицияRef.current?.ликвидация ?? 0,
+          ].filter((ц) => ц > 0);
+          if (!info?.priceRange || !цены.length) return info;
+          return {
+            ...info,
+            priceRange: {
+              minValue: Math.min(info.priceRange.minValue, ...цены),
+              maxValue: Math.max(info.priceRange.maxValue, ...цены),
+            },
+          };
+        },
       });
       свечиКарточкиRef.current = свечи;
       нарисоватьСделкуRef.current();
@@ -1791,8 +1812,14 @@ export default function Страница() {
           if (событие.ордер) {
             const ордер = событие.ордер;
             setОрдера((прошлые) => {
+              const был = прошлые.find((о) => о.id === ордер.id);
               const без = прошлые.filter((о) => о.id !== ордер.id);
-              const след = живойОрдерКлиент(ордер.статус) ? [...без, ордер] : без;
+              const свежий = {
+                ...ордер,
+                tp: (ордер.tp ?? 0) > 0 ? ордер.tp : был?.tp,
+                sl: (ордер.sl ?? 0) > 0 ? ордер.sl : был?.sl,
+              };
+              const след = живойОрдерКлиент(ордер.статус) ? [...без, свежий] : без;
               ордераRef.current = след;
               return след;
             });
