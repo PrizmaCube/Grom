@@ -1,0 +1,12 @@
+node_modules
+.next
+.next-откат
+.git
+.cursor
+.env
+.env.*
+данные
+tests
+бот
+*.md
+tsconfig.tsbuildinfo

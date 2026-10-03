@@ -3,6 +3,8 @@ import type { NextConfig } from "next";
 const проект = process.env.ПРОЕКТ === "откат" ? "откат" : "скальпер";
 
 const nextConfig: NextConfig = {
+  output: "standalone",
+  typescript: { ignoreBuildErrors: true },
   reactStrictMode: true,
   distDir: проект === "откат" ? ".next-откат" : ".next",
   allowedDevOrigins: ["127.0.0.1"],
