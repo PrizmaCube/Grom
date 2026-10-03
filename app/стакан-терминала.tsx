@@ -21,7 +21,11 @@ const КРУПНЫХ_НА_СТОРОНУ = 3;
 /** Высота строки собственной шкалы (раскладка сверху/снизу), px. */
 const СТРОКА_PX = 15;
 const ГРАФИК_ОТСТУП_СНИЗУ = 28;
-const ШАПКА_PX = 18;
+/** Две строки: колонки, затем скорость ленты и накопленный дисбаланс. */
+const ШАПКА_PX = 34;
+const СТРОКА_ШАПКИ = 16;
+/** Окно датчика скорости ленты. */
+const ОКНО_СКОРОСТИ_МС = 5_000;
 const КЛЮЧ_КОЛОНОК = "стакан-колонки";
 
 function сокращ(usdt: number): string {
@@ -80,6 +84,8 @@ export function СтаканТерминала({
   const холст = useRef<HTMLCanvasElement>(null);
   const книга = useRef<{ bids: Уровень[]; asks: Уровень[]; t: number }>({ bids: [], asks: [], t: 0 });
   const сделки = useRef<Сделка[]>([]);
+  /** Покупки и продажи агрессоров с момента включения стакана на этой монете. */
+  const накопление = useRef({ t0: Date.now(), покупки: 0, продажи: 0 });
   const центр = useRef(0);
   const раскладкаRef = useRef(раскладка);
   раскладкаRef.current = раскладка;
@@ -89,6 +95,7 @@ export function СтаканТерминала({
   useEffect(() => {
     книга.current = { bids: [], asks: [], t: 0 };
     сделки.current = [];
+    накопление.current = { t0: Date.now(), покупки: 0, продажи: 0 };
     центр.current = 0;
     return подписатьсяНаРынок(символ, (пакет) => {
       try {
@@ -107,7 +114,11 @@ export function СтаканТерминала({
             const цена = Number(с.p);
             const колво = Number(с.q ?? 0);
             if (!(цена > 0) || !(колво > 0)) continue;
-            сделки.current.push({ t: Number(с.T ?? Date.now()), цена, usdt: цена * колво, продажа: с.m === true || с.m === "true" });
+            const продажа = с.m === true || с.m === "true";
+            const usdt = цена * колво;
+            сделки.current.push({ t: Number(с.T ?? Date.now()), цена, usdt, продажа });
+            if (продажа) накопление.current.продажи += usdt;
+            else накопление.current.покупки += usdt;
           }
           const граница = Date.now() - КЛАСТЕРЫ_МИНУТ * 60_000;
           if (сделки.current.length > 4000 || (сделки.current[0]?.t ?? Infinity) < граница) {
@@ -543,11 +554,13 @@ export function СтаканТерминала({
       }
       ctx.restore();
 
-      // Шапка колонок — своя полоса, строки под неё не заезжают.
+      // Шапка: колонки сверху, снизу скорость ленты и накопленный дисбаланс.
       ctx.fillStyle = "#0d141b";
       ctx.fillRect(0, 0, ширина, ШАПКА_PX);
       ctx.strokeStyle = "rgba(255,255,255,0.06)";
       ctx.beginPath();
+      ctx.moveTo(0, СТРОКА_ШАПКИ - 0.5);
+      ctx.lineTo(ширина, СТРОКА_ШАПКИ - 0.5);
       ctx.moveTo(0, ШАПКА_PX - 0.5);
       ctx.lineTo(ширина, ШАПКА_PX - 0.5);
       ctx.stroke();
@@ -555,12 +568,49 @@ export function СтаканТерминала({
       ctx.fillStyle = "rgba(139,154,171,0.85)";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(`кластеры ${КЛАСТЕРЫ_МИНУТ}м`, 4, ШАПКА_PX / 2);
-      ctx.fillText(`лента ${ЛЕНТА_СЕКУНД}с`, xЛенты + 4, ШАПКА_PX / 2);
+      ctx.fillText(`кластеры ${КЛАСТЕРЫ_МИНУТ}м`, 4, СТРОКА_ШАПКИ / 2);
+      ctx.fillText(`лента ${ЛЕНТА_СЕКУНД}с`, xЛенты + 4, СТРОКА_ШАПКИ / 2);
       const спредPct = mid > 0 ? ((лучшийA - лучшийB) / mid) * 100 : 0;
       const устарел = сейчас - книга.current.t > 5_000;
       ctx.fillStyle = устарел ? "#f59e0b" : "rgba(139,154,171,0.85)";
-      ctx.fillText(устарел ? "стакан устарел" : `стакан · спред ${спредPct.toFixed(2)}%`, xСтакана + 4, ШАПКА_PX / 2);
+      ctx.fillText(устарел ? "стакан устарел" : `стакан · спред ${спредPct.toFixed(2)}%`, xСтакана + 4, СТРОКА_ШАПКИ / 2);
+
+      const н = накопление.current;
+      const всего = н.покупки + н.продажи;
+      const дельта = н.покупки - н.продажи;
+      const доля = всего > 0 ? дельта / всего : 0;
+      let объёмОкна = 0;
+      for (let i = сделки.current.length - 1; i >= 0; i -= 1) {
+        if (сейчас - сделки.current[i].t > ОКНО_СКОРОСТИ_МС) break;
+        объёмОкна += сделки.current[i].usdt;
+      }
+      const скорость = объёмОкна / (ОКНО_СКОРОСТИ_МС / 1000);
+      const секунд = Math.max(1, (сейчас - н.t0) / 1000);
+      const средняя = всего / секунд;
+      const быстро = секунд >= 10 && скорость > средняя * 2 && скорость > 0;
+      const yДатчик = СТРОКА_ШАПКИ + (ШАПКА_PX - СТРОКА_ШАПКИ) / 2;
+      ctx.font = "10px ui-monospace, SFMono-Regular, monospace";
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(139,154,171,0.7)";
+      ctx.fillText("лента", 4, yДатчик);
+      const подписьЛенты = ctx.measureText("лента ").width;
+      ctx.fillStyle = быстро ? "#fde68a" : скорость > 0 ? "#e2e8f0" : "rgba(139,154,171,0.7)";
+      ctx.fillText(`${сокращ(скорость)}/с`, 4 + подписьЛенты, yДатчик);
+
+      const прошло = сейчас - н.t0;
+      const меткаВремени = прошло < 60_000 ? `${Math.floor(прошло / 1000)}с` : прошло < 3_600_000 ? `${Math.floor(прошло / 60_000)}м` : `${Math.floor(прошло / 3_600_000)}ч`;
+      const знак = дельта > 0 ? "+" : дельта < 0 ? "−" : "";
+      const текстДоли = всего > 0 ? `${знак}${Math.abs(доля * 100).toFixed(0)}%` : "0%";
+      const текстДельты = ` ${знак}${сокращ(Math.abs(дельта))}`;
+      const подписьНакопл = `накопл ${меткаВремени} `;
+      ctx.textAlign = "right";
+      ctx.fillStyle = "rgba(139,154,171,0.7)";
+      ctx.fillText(текстДельты, ширина - 4, yДатчик);
+      const xДоли = ширина - 4 - ctx.measureText(текстДельты).width;
+      ctx.fillStyle = дельта > 0 ? "#4ade80" : дельта < 0 ? "#fb7185" : "rgba(139,154,171,0.7)";
+      ctx.fillText(текстДоли, xДоли, yДатчик);
+      ctx.fillStyle = "rgba(139,154,171,0.7)";
+      ctx.fillText(подписьНакопл, xДоли - ctx.measureText(текстДоли).width, yДатчик);
     };
 
     кадрRef.current = рисовать;
