@@ -401,7 +401,7 @@ export function Терминал({
   const [картина, setКартина] = useState<КартинаПробоя | null>(null);
   const [база12, setБаза12] = useState<number | null>(null);
   const [остатокСвечи, setОстатокСвечи] = useState(() => остатокДоСвечи(таймфрейм));
-  const [автовход, setАвтовход] = useState(false);
+  const [автовход, setАвтовход] = useState(true);
   const [автоСтатус, setАвтоСтатус] = useState("");
   const [раскладка, setРаскладка] = useState<РаскладкаСтакана>("справа");
   const [линейка, setЛинейка] = useState(false);

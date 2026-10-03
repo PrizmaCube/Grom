@@ -1071,7 +1071,7 @@ button { font: inherit; }
   position: fixed;
   top: calc(8px + 44px + 8px);
   right: max(16px, env(safe-area-inset-right));
-  width: min(560px, calc(100vw - 24px));
+  width: min(760px, calc(100vw - 24px));
   max-height: min(42vh, 340px);
   display: flex;
   flex-direction: column;
@@ -1106,7 +1106,8 @@ button { font: inherit; }
 .история-колонки,
 .история-ряд {
   display: grid;
-  grid-template-columns: 78px 72px 52px 64px 118px 72px;
+  grid-template-columns: 92px minmax(132px, 1.3fr) 64px 72px minmax(168px, 1.6fr) 72px;
+  white-space: nowrap;
   gap: 8px;
   align-items: center;
   padding: 6px 12px;

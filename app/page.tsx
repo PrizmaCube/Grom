@@ -1323,7 +1323,7 @@ export default function Страница() {
   }, [режим]);
   const [итогPnl, setИтогPnl] = useState<{ реализовано: number; комиссии: number; фандинг: number; итого: number; сделок: number; с: number } | null>(null);
   const балансДебаунс = useRef(0);
-  const [автовходВкл, setАвтовходВкл] = useState(false);
+  const [автовходВкл, setАвтовходВкл] = useState(true);
   const [сделки, setСделки] = useState<СделкаИстории[]>([]);
   const [историяГрузим, setИсторияГрузим] = useState(true);
   const [историяОшибка, setИсторияОшибка] = useState("");
