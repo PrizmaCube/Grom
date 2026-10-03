@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type RefObject } from "react";
+import { круглаяЦена } from "@/библиотека/круглые";
 import { КРАТНОСТЬ_ПЛОТНОСТИ } from "@/библиотека/стакан";
 import { подписатьсяНаРынок } from "./шина-рынка";
 
@@ -384,14 +385,15 @@ export function СтаканТерминала({
             ? крупная ? "rgba(34,197,94,0.8)" : "rgba(34,197,94,0.3)"
             : крупная ? "rgba(244,63,94,0.8)" : "rgba(244,63,94,0.3)";
         ctx.fillRect(x, с.y - h / 2, w, h);
+        const круглая = крупная ? круглаяЦена(с.цена) : null;
         if (крупная) {
-          // Сильные плотности — фиолетовая обводка, как плашки плотностей на графике.
-          ctx.strokeStyle = сильнейшая ? "#c084fc" : "rgba(168,85,247,0.85)";
-          ctx.lineWidth = сильнейшая ? 2 : 1.25;
+          // Сильные плотности — фиолетовая обводка; на круглом числе Digashka — золотая.
+          ctx.strokeStyle = круглая === "фигура" ? "#fbbf24" : круглая === "половина" ? "#fcd34d" : сильнейшая ? "#c084fc" : "rgba(168,85,247,0.85)";
+          ctx.lineWidth = сильнейшая || круглая === "фигура" ? 2 : 1.25;
           const отступ = ctx.lineWidth / 2;
           ctx.strokeRect(x + отступ, с.y - h / 2 + отступ, Math.max(1, w - ctx.lineWidth), Math.max(1, h - ctx.lineWidth));
           if (h < 4) {
-            ctx.fillStyle = "#a855f7";
+            ctx.fillStyle = круглая ? "#fbbf24" : "#a855f7";
             ctx.fillRect(xСтакана + 2, с.y - 2, 3, 4);
           }
         }
@@ -399,7 +401,7 @@ export function СтаканТерминала({
           ctx.fillStyle = сильнейшая ? "#f3e8ff" : крупная ? "#d8b4fe" : "rgba(226,232,240,0.7)";
           ctx.textAlign = "left";
           ctx.font = `${сильнейшая ? "bold " : ""}${Math.min(11, Math.max(9, ряд - 3))}px ui-monospace, SFMono-Regular, monospace`;
-          ctx.fillText(сокращ(с.usdt), xСтакана + 8, с.y);
+          ctx.fillText(`${круглая === "фигура" ? "● " : круглая === "половина" ? "◦ " : ""}${сокращ(с.usdt)}`, xСтакана + 8, с.y);
         }
         if (ценаСтроки && ряд >= 11) {
           ctx.font = `${Math.min(11, Math.max(9, ряд - 3))}px ui-monospace, SFMono-Regular, monospace`;
