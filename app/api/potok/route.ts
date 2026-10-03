@@ -72,18 +72,35 @@ export async function GET(запрос: NextRequest) {
         const сокет = new WebSocket(адрес);
         ws = сокет;
         сокет.binaryType = "arraybuffer";
+        const пульс = setInterval(() => {
+          if (сокет.readyState === WebSocket.OPEN) сокет.send("Ping");
+        }, 5000);
         сокет.addEventListener("open", () => {
           попытка = 0;
           отправить(JSON.stringify({ служебное: "онлайн" }));
+          сокет.send("Ping");
           for (const канал of каналы) {
             сокет.send(JSON.stringify({ id: crypto.randomUUID(), reqType: "sub", dataType: канал }));
           }
         });
+        сокет.addEventListener("close", () => clearInterval(пульс));
         сокет.addEventListener("message", (событие) => {
-          const текст = какТекст(событие.data);
+          const текст = какТекст(событие.data).trim();
           if (текст === "Ping" || текст === "ping") {
             сокет.send("Pong");
             return;
+          }
+          if (текст === "Pong" || текст === "pong") return;
+          if (текст.startsWith("{")) {
+            try {
+              const пакет = JSON.parse(текст) as { ping?: unknown };
+              if (пакет.ping != null) {
+                сокет.send(JSON.stringify({ pong: пакет.ping }));
+                return;
+              }
+            } catch {
+              /* рыночный пакет, отдаём как есть */
+            }
           }
           отправить(
             текст.replace(
@@ -91,9 +108,6 @@ export async function GET(запрос: NextRequest) {
               (_всё, ключ: string, id: string) => `"${ключ}":"${id}"`
             )
           );
-        });
-        сокет.addEventListener("error", () => {
-          if (попытка === 0) console.error("[поток] ошибка WS BingX");
         });
         сокет.addEventListener("close", (событие) => {
           const код = "code" in событие ? Number((событие as CloseEvent).code) : 0;
@@ -103,7 +117,7 @@ export async function GET(запрос: NextRequest) {
           }
           попытка += 1;
           if (попытка === 1 || попытка % 5 === 0) console.warn(`[поток] WS закрыт code=${код}, переподключение`);
-          const пауза = Math.min(8000, 400 * попытка);
+          const пауза = Math.min(20_000, 2000 * попытка);
           переподключение = setTimeout(открыть, пауза);
         });
       };

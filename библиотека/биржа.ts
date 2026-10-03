@@ -208,12 +208,16 @@ export async function запросБиржи(
         cache: "no-store",
         signal: AbortSignal.timeout(12000),
       });
-      const текст = await ответ.text();
+      const текст = (await ответ.text()).trim();
+      if (!текст) {
+        if (ответ.ok) return { code: 0 };
+        throw new Error(`HTTP ${ответ.status}: пустой ответ`);
+      }
       let json: Record<string, unknown>;
       try {
         json = jsonБиржи(текст);
       } catch {
-        throw new Error(`Биржа вернула не JSON: ${текст.slice(0, 180)}`);
+        throw new Error(`HTTP ${ответ.status}: биржа вернула не JSON: ${текст.slice(0, 180)}`);
       }
       if (json.listenKey) return json;
       if (typeof json.code === "number" && json.code !== 0) {

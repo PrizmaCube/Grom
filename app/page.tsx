@@ -2010,7 +2010,7 @@ export default function Страница() {
           источник = null;
           if (!жив) return;
           if (переподключение) window.clearTimeout(переподключение);
-          переподключение = window.setTimeout(() => void открытьСчёт(), 2500);
+          переподключение = window.setTimeout(() => void открытьСчёт(), 8000);
         };
         if (продление) window.clearInterval(продление);
         продление = window.setInterval(() => {
@@ -2018,8 +2018,14 @@ export default function Страница() {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ listenKey }),
-          }).catch(() => undefined);
-        }, 25 * 60 * 1000);
+          })
+            .then((ответ) => {
+              if (ответ.ok || !жив) return;
+              if (переподключение) return;
+              переподключение = window.setTimeout(() => void открытьСчёт(), 8000);
+            })
+            .catch(() => undefined);
+        }, 20 * 60 * 1000);
         // Первый REST-баланс один раз; дальше только ACCOUNT_UPDATE по WS.
         void загрузитьБаланс(режим);
       } catch (ошибка) {
