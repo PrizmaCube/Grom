@@ -55,6 +55,8 @@ export function СтаканТерминала({
   символ,
   раскладка,
   шкалаRef,
+  курсорRef,
+  кадрRef,
   размер,
   линииRef,
   onЦена,
@@ -63,6 +65,10 @@ export function СтаканТерминала({
   раскладка: РаскладкаСтакана;
   /** Цена → y на графике; null, если графика нет. */
   шкалаRef: RefObject<((цена: number) => number | null) | null>;
+  /** Цена горизонтали крестика на графике. */
+  курсорRef: RefObject<number | null>;
+  /** Стакан подставляет сюда перерисовку, чтобы линия шла за курсором сразу. */
+  кадрRef: RefObject<(() => void) | null>;
   /** Ширина (сбоку) или высота (сверху/снизу), px. */
   размер: number;
   /** Уровни, наклонки, плотности и ордера с графика — рисуем на тех же ценах. */
@@ -487,6 +493,31 @@ export function СтаканТерминала({
         ctx.fillText(л.подпись, xСтакана - w / 2 - 2, yл);
       }
 
+      const курсор = курсорRef.current;
+      if (курсор != null && курсор > 0) {
+        const yy = y(курсор);
+        if (yy != null && yy >= ШАПКА_PX && yy <= низ) {
+          const yл = Math.round(yy) + 0.5;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = "rgba(226,232,240,0.9)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(0, yл);
+          ctx.lineTo(ширина, yл);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const подпись = форматЦены(курсор);
+          ctx.font = "bold 10px ui-monospace, SFMono-Regular, monospace";
+          const w = ctx.measureText(подпись).width + 8;
+          ctx.fillStyle = "#e2e8f0";
+          ctx.fillRect(ширина - w - 2, yл - 7, w, 14);
+          ctx.fillStyle = "#0a1016";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(подпись, ширина - w / 2 - 2, yл);
+        }
+      }
+
       // Курсор: строка под мышью, её цена и объём стакана от лучшей цены до неё.
       if (мышьY != null && ценаПоY && мышьY > ШАПКА_PX && мышьY < низ) {
         const цена = ценаПоY(мышьY);
@@ -532,9 +563,11 @@ export function СтаканТерминала({
       ctx.fillText(устарел ? "стакан устарел" : `стакан · спред ${спредPct.toFixed(2)}%`, xСтакана + 4, ШАПКА_PX / 2);
     };
 
+    кадрRef.current = рисовать;
     const таймер = window.setInterval(рисовать, 100);
     рисовать();
     return () => {
+      if (кадрRef.current === рисовать) кадрRef.current = null;
       window.clearInterval(таймер);
       наблюдатель.disconnect();
       узел.removeEventListener("dblclick", перецентровать);
@@ -546,7 +579,7 @@ export function СтаканТерминала({
       узел.removeEventListener("pointerup", вверх);
       узел.removeEventListener("pointercancel", вверх);
     };
-  }, [шкалаRef, линииRef]);
+  }, [шкалаRef, линииRef, курсорRef, кадрRef]);
 
   return (
     <div

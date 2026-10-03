@@ -566,6 +566,9 @@ export type ПозицияБиржи = {
   pnl: number;
   плечо: number;
   ликвидация: number;
+  /** Тейк и стоп, которые биржа держит на самой позиции. */
+  tp?: number;
+  sl?: number;
 };
 
 export type СделкаИстории = {
@@ -632,6 +635,7 @@ function разобратьПозицию(сырой: Record<string, unknown>): 
     pnl: число(сырой.unrealizedProfit ?? сырой.unRealizedProfit ?? сырой.unrealisedProfit ?? сырой.unrealizedPnl ?? сырой.up),
     плечо: число(сырой.leverage, 1),
     ликвидация: число(сырой.liquidationPrice ?? сырой.liqPrice),
+    ...защитаИзСырого(сырой),
   };
 }
 
@@ -740,7 +744,7 @@ export async function снимокТорговли(режим: Режим, си�
 
 function живойОрдер(статус: string): boolean {
   const с = статус.toUpperCase();
-  return с === "" || с === "NEW" || с === "PENDING" || с === "PARTIALLY_FILLED" || с === "LIVE";
+  return с === "" || с === "NEW" || с === "PENDING" || с === "PARTIALLY_FILLED" || с === "LIVE" || с === "UNTRIGGERED" || с === "NOT_TRIGGERED";
 }
 
 async function позицииПоСимволам(режим: Режим, символы: string[]): Promise<{ ок: boolean; позиции: ПозицияБиржи[] }> {

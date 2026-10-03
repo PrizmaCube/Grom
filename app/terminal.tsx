@@ -81,6 +81,8 @@ export type ПозицияТерминала = {
   pnl: number;
   плечо: number;
   ликвидация: number;
+  tp?: number;
+  sl?: number;
 };
 
 export type СобытиеСчёта = {
@@ -294,7 +296,7 @@ function подписьTpSl(вид: "tp" | "sl", цена: number, база: num
 
 function живойСтатус(статус: string): boolean {
   const с = статус.toUpperCase();
-  return с === "NEW" || с === "PARTIALLY_FILLED" || с === "PENDING" || с === "LIVE" || с === "";
+  return с === "NEW" || с === "PARTIALLY_FILLED" || с === "PENDING" || с === "LIVE" || с === "" || с === "UNTRIGGERED" || с === "NOT_TRIGGERED";
 }
 
 /** На сколько пикселей от линии плотности клик считается «по плотности». */
@@ -464,6 +466,8 @@ export function Терминал({
     const линии = [...уровниГрафика.current, ...плотностиГрафика.current];
     const п = позицииRef.current[0];
     if (п?.средняя > 0) линии.push({ цена: п.средняя, цвет: "#e2e8f0", подпись: "вход", толщина: 1.5 });
+    if ((п?.tp ?? 0) > 0) линии.push({ цена: п!.tp!, цвет: "#22c55e", подпись: "TP", толщина: 1.5 });
+    if ((п?.sl ?? 0) > 0) линии.push({ цена: п!.sl!, цвет: "#f43f5e", подпись: "SL", толщина: 1.5 });
     for (const о of ордераRef.current) {
       const роль = рольОрдера(о, п?.сторона);
       const цена = ценаОрдера(о);
@@ -483,6 +487,9 @@ export function Терминал({
     const y = свечиRef.current?.priceToCoordinate(цена);
     return y == null ? null : Number(y);
   });
+  /** Цена под крестиком графика — стакан рисует ту же горизонталь. */
+  const курсорСтакана = useRef<number | null>(null);
+  const кадрСтакана = useRef<(() => void) | null>(null);
   const плотностиRef = useRef(плотности);
   const нарисоватьПлотностиRef = useRef<((п?: { цена: number; объёмUsdt: number }[]) => void) | null>(null);
   const доступноRef = useRef(доступноUsdt);
@@ -1108,6 +1115,8 @@ export function Терминал({
       const цвет = pnl >= 0 ? "#22c55e" : "#f43f5e";
       const сторона = лонг ? "Long" : "Short";
       добавить(`pos-${п.сторона}`, п.средняя, цвет, `${сторона} ${форматPnl(pnl)}`, 0);
+      if ((п.tp ?? 0) > 0) добавить(`pos-tp-${п.сторона}`, п.tp!, "#22c55e", подписьTpSl("tp", п.tp!, п.средняя), 0, 2);
+      if ((п.sl ?? 0) > 0) добавить(`pos-sl-${п.сторона}`, п.sl!, "#f43f5e", подписьTpSl("sl", п.sl!, п.средняя), 0, 2);
       if (п.ликвидация > 0) добавить(`liq-${п.сторона}`, п.ликвидация, "#fb7185", `Ликвидация ${форматЦены(п.ликвидация)}`, 2);
     }
 
@@ -1201,8 +1210,10 @@ export function Терминал({
   // Стираем локальный план, когда на бирже уже есть живой TP/SL.
   useEffect(() => {
     const сторона = позиции[0]?.сторона;
-    const естьTp = ордера.some((о) => рольОрдера(о, сторона) === "tp" || (о.tp ?? 0) > 0);
-    const естьSl = ордера.some((о) => рольОрдера(о, сторона) === "sl" || (о.sl ?? 0) > 0);
+    const наПозицииTp = (позиции[0]?.tp ?? 0) > 0;
+    const наПозицииSl = (позиции[0]?.sl ?? 0) > 0;
+    const естьTp = наПозицииTp || ордера.some((о) => рольОрдера(о, сторона) === "tp" || (о.tp ?? 0) > 0);
+    const естьSl = наПозицииSl || ордера.some((о) => рольОрдера(о, сторона) === "sl" || (о.sl ?? 0) > 0);
     if (!естьTp && !естьSl) return;
     const tp = естьTp ? 0 : планTpRef.current;
     const sl = естьSl ? 0 : планSlRef.current;
@@ -1219,8 +1230,8 @@ export function Терминал({
     const sl = планSlRef.current;
     if (!(tp > 0) && !(sl > 0)) return;
     const сторонаПоз = п.сторона;
-    const естьTp = ордера.some((о) => рольОрдера(о, сторонаПоз) === "tp");
-    const естьSl = ордера.some((о) => рольОрдера(о, сторонаПоз) === "sl");
+    const естьTp = (п.tp ?? 0) > 0 || ордера.some((о) => рольОрдера(о, сторонаПоз) === "tp");
+    const естьSl = (п.sl ?? 0) > 0 || ордера.some((о) => рольОрдера(о, сторонаПоз) === "sl");
     if ((!(tp > 0) || естьTp) && (!(sl > 0) || естьSl)) return;
     const ключ = `${монета.символ}:${tp}:${sl}`;
     if (планОтказКлюч.current === ключ) return;
@@ -1324,6 +1335,7 @@ export function Терминал({
           планTpRef.current,
           планSlRef.current,
           ...ордераRef.current.flatMap((о) => [о.tp ?? 0, о.sl ?? 0]),
+          ...позицииRef.current.flatMap((п) => [п.tp ?? 0, п.sl ?? 0]),
         ].filter((ц) => ц > 0);
         if (!info?.priceRange || !цены.length) return info;
         return {
@@ -1989,6 +2001,15 @@ export function Терминал({
         return округлить(ближняя + сдвиг, шаг);
       };
 
+      chart.subscribeCrosshairMove((param) => {
+        if (!param.point || param.point.y < 0) курсорСтакана.current = null;
+        else {
+          const сырая = свечи.coordinateToPrice(param.point.y);
+          курсорСтакана.current = сырая == null ? null : Number(сырая);
+        }
+        кадрСтакана.current?.();
+      });
+
       chart.subscribeClick((param) => {
         if (пропускКлика.current || тянемRef.current) return;
         if (!param.point) return;
@@ -2230,6 +2251,8 @@ export function Терминал({
                 символ={монета.символ}
                 раскладка={вид}
                 шкалаRef={шкалаСтакана}
+                курсорRef={курсорСтакана}
+                кадрRef={кадрСтакана}
                 линииRef={линииСтакана}
                 onЦена={ценаСоСтакана}
                 размер={вид === "справа" || вид === "слева" ? размерСтакана.бок : размерСтакана.низ}
@@ -2242,7 +2265,7 @@ export function Терминал({
             <div className="терминал-карточка text-xs text-slate-500">Эту монету ведёт Откат. Скальпер её позицию и ордера не трогает.</div>
           ) : позиции.length === 0 ? (
             <div className="терминал-карточка text-xs text-slate-500">
-              Авто: 10% баланса × плечо 10 по вердикту мозга (кнопка «авто»). Вручную: ЛКМ лимитка → tp → sl.
+              Авто: {(АВТО_ДОЛЯ_БАЛАНСА * 100).toFixed(0)}% баланса × плечо {АВТО_ПЛЕЧО} по вердикту мозга (кнопка «авто»). Вручную: ЛКМ лимитка → tp → sl.
             </div>
           ) : (
             позиции.map((п) => {

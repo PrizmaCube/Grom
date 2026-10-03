@@ -268,12 +268,13 @@ function позицияИзWs(сырой: Record<string, unknown>): Позици
     pnl: числоСчёта(сырой.unrealizedProfit ?? сырой.up),
     плечо: числоСчёта(сырой.leverage, 0),
     ликвидация: числоСчёта(сырой.liquidationPrice),
+    ...защитаИзСырого(сырой),
   };
 }
 
 function живойОрдерКлиент(статус: string): boolean {
   const с = статус.toUpperCase();
-  return с === "" || с === "NEW" || с === "PENDING" || с === "PARTIALLY_FILLED" || с === "LIVE";
+  return с === "" || с === "NEW" || с === "PENDING" || с === "PARTIALLY_FILLED" || с === "LIVE" || с === "UNTRIGGERED" || с === "NOT_TRIGGERED";
 }
 
 type ЛинияЦены = { applyOptions: (опции: Record<string, unknown>) => void };
@@ -760,6 +761,8 @@ function Карточка({
     if (п) {
       const цвет = livePnl >= 0 ? "#22c55e" : "#f43f5e";
       добавить("pos", п.средняя, цвет, `${лонгПозиции(п) ? "Long" : "Short"} ${форматPnl(pnlПозиции(п, монета.цена))}`, 0);
+      if ((п.tp ?? 0) > 0) добавить("pos-tp", п.tp!, "#22c55e", `TP ${форматЦены(п.tp!)}`, 0);
+      if ((п.sl ?? 0) > 0) добавить("pos-sl", п.sl!, "#f43f5e", `SL ${форматЦены(п.sl!)}`, 0);
       if (п.ликвидация > 0) добавить("liq", п.ликвидация, "#fb7185", `Ликвидация ${форматЦены(п.ликвидация)}`, 2);
     }
     for (const о of ордераКарточкиRef.current) {
