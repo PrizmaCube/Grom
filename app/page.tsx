@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Терминал, type СобытиеСчёта, type ОрдерТерминала, type ПозицияТерминала, рольОрдера, ценаОрдера } from "./terminal";
+import { Терминал, type СобытиеСчёта, type ОрдерТерминала, type ПозицияТерминала, однаЗащита, рольОрдера, ценаОрдера } from "./terminal";
 import { защитаДляПозиции, type КартинаПробоя } from "./картина";
 import { записатьСделку } from "./лента";
 import { опубликоватьРынок } from "./шина-рынка";
@@ -10,6 +10,7 @@ import { ПРОБИТЫЕ_ГОРИЗОНТ_ATR, найтиЛокальныеУр
 import {
   выполнитьАвтовход,
   дописатьЗащиту,
+  снятьЛишниеЗащиты,
   загрузитьАвтовход,
   задатьАвтовход,
   автовходВключён,
@@ -756,6 +757,12 @@ function Карточка({
     };
   }, [картина, позиция, ордера, режим, монета.символ, монета.цена, чужой, onСчёт]);
 
+  useEffect(() => {
+    if (!позиция?.колво) return;
+    const лишние = однаЗащита(позиция, ордера, позиция.средняя).лишние;
+    if (лишние.length) void снятьЛишниеЗащиты(режим, монета.символ, лишние);
+  }, [позиция, ордера, монета.символ, режим]);
+
   // Авто-лимитка отскока: рынок развернулся / стену сняли / мозг передумал — снимаем.
   useEffect(() => {
     const лог = картина?.лог;
@@ -793,23 +800,19 @@ function Карточка({
       else линииКарточкиRef.current.set(id, свечи.createPriceLine(опции));
     };
     const п = позицияRef.current;
+    const защита = однаЗащита(п, ордераКарточкиRef.current, монета.цена);
     if (п) {
       const цвет = livePnl >= 0 ? "#22c55e" : "#f43f5e";
       добавить("pos", п.средняя, цвет, `${лонгПозиции(п) ? "Long" : "Short"} ${форматPnl(pnlПозиции(п, монета.цена))}`, 0);
-      if ((п.tp ?? 0) > 0) добавить("pos-tp", п.tp!, "#22c55e", `TP ${форматЦены(п.tp!)}`, 0);
-      if ((п.sl ?? 0) > 0) добавить("pos-sl", п.sl!, "#f43f5e", `SL ${форматЦены(п.sl!)}`, 0);
-      if (п.ликвидация > 0) добавить("liq", п.ликвидация, "#fb7185", `Ликвидация ${форматЦены(п.ликвидация)}`, 2);
     }
+    if (защита.tp > 0) добавить("защита-tp", защита.tp, "#22c55e", `TP ${форматЦены(защита.tp)}`, 0);
+    if (защита.sl > 0) добавить("защита-sl", защита.sl, "#f43f5e", `SL ${форматЦены(защита.sl)}`, 0);
     for (const о of ордераКарточкиRef.current) {
       const роль = рольОрдера(о, п?.сторона);
+      if (роль !== "лимит" && роль !== "стоп") continue;
       const цена = ценаОрдера(о);
-      if (роль === "лимит" || роль === "стоп") {
-        const имя = роль === "стоп" ? (о.сторона === "BUY" ? "Stop Buy" : "Stop Sell") : о.сторона === "BUY" ? "Buy" : "Sell";
-        добавить(`ord-${о.id}`, цена, о.сторона === "BUY" ? "#38bdf8" : "#fb923c", `${имя} ${форматЦены(цена)}`, 2);
-        if ((о.tp ?? 0) > 0) добавить(`ord-${о.id}-tp`, о.tp!, "#22c55e", `TP ${форматЦены(о.tp!)}`, 0);
-        if ((о.sl ?? 0) > 0) добавить(`ord-${о.id}-sl`, о.sl!, "#f43f5e", `SL ${форматЦены(о.sl!)}`, 0);
-      } else if (роль === "tp") добавить(`ord-${о.id}`, цена, "#22c55e", `TP ${форматЦены(цена)}`, 2);
-      else if (роль === "sl") добавить(`ord-${о.id}`, цена, "#f43f5e", `SL ${форматЦены(цена)}`, 2);
+      const имя = роль === "стоп" ? (о.сторона === "BUY" ? "Stop Buy" : "Stop Sell") : о.сторона === "BUY" ? "Buy" : "Sell";
+      добавить(`ord-${о.id}`, цена, о.сторона === "BUY" ? "#38bdf8" : "#fb923c", `${имя} ${форматЦены(цена)}`, 2);
     }
     for (const [id, линия] of линииКарточкиRef.current) {
       if (нужные.has(id)) continue;
@@ -892,16 +895,18 @@ function Карточка({
       свечи.applyOptions({
         autoscaleInfoProvider: (база) => {
           const info = база();
-          const цены = [
-            ...ордераКарточкиRef.current.flatMap((о) => [о.tp ?? 0, о.sl ?? 0]),
-            позицияRef.current?.ликвидация ?? 0,
-          ].filter((ц) => ц > 0);
+          const защита = однаЗащита(позицияRef.current, ордераКарточкиRef.current, ценаКартины.current);
+          const цены = [защита.tp, защита.sl].filter((ц) => ц > 0);
           if (!info?.priceRange || !цены.length) return info;
+          const размах = Math.max(info.priceRange.maxValue - info.priceRange.minValue, ценаКартины.current * 0.004);
+          const допуск = Math.max(размах * 0.8, ценаКартины.current * 0.012);
+          const близкие = цены.filter((ц) => ц >= info.priceRange.minValue - допуск && ц <= info.priceRange.maxValue + допуск);
+          if (!близкие.length) return info;
           return {
             ...info,
             priceRange: {
-              minValue: Math.min(info.priceRange.minValue, ...цены),
-              maxValue: Math.max(info.priceRange.maxValue, ...цены),
+              minValue: Math.min(info.priceRange.minValue, ...близкие),
+              maxValue: Math.max(info.priceRange.maxValue, ...близкие),
             },
           };
         },
@@ -1359,18 +1364,16 @@ function Карточка({
             {автоМетка ? <span className="картина-авто"> · {автоМетка}</span> : null}
           </div>
         ) : null}
+      </header>
+      <div className="график">
         {позиция ? (
           <div className={`карточка-сделка числа ${livePnl >= 0 ? "карточка-сделка-плюс" : "карточка-сделка-минус"}`}>
             <span className="карточка-сделка-сторона">{лонг ? "Long" : "Short"} {позиция.плечо || ""}{позиция.плечо ? "x" : ""}</span>
             <span>Кол-во {Math.abs(позиция.колво)}</span>
             <span>Ср. {форматЦены(позиция.средняя)}</span>
             <span className="карточка-сделка-pnl">PnL {форматPnl(livePnl)}</span>
-            {ордера.some((о) => рольОрдера(о, позиция.сторона) === "tp") ? <span>TP</span> : null}
-            {ордера.some((о) => рольОрдера(о, позиция.сторона) === "sl") ? <span>SL</span> : null}
           </div>
         ) : null}
-      </header>
-      <div className="график">
         <div ref={холст} className="график-холст" />
       </div>
     </article>

@@ -158,17 +158,23 @@ button { font: inherit; }
 .чип-позиции-минус { background: rgba(244, 63, 94, 0.16); color: #fb7185; }
 
 .карточка-сделка {
+  position: absolute;
+  z-index: 6;
+  top: 2px;
+  left: 4px;
+  right: 56px;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 2px 10px;
-  margin: 4px -10px 0;
-  padding: 4px 10px 5px;
+  gap: 2px 8px;
+  overflow: hidden;
+  pointer-events: none;
+  padding: 2px 8px;
   font-size: 11px;
   font-weight: 650;
   line-height: 16px;
-  border-bottom: 1px solid rgba(250, 204, 21, 0.28);
-  background: linear-gradient(180deg, rgba(250, 204, 21, 0.14), rgba(250, 204, 21, 0.04));
+  border-radius: 6px;
+  background: rgba(12, 18, 24, 0.82);
   color: #e2e8f0;
 }
 .карточка-сделка-сторона { color: #facc15; }

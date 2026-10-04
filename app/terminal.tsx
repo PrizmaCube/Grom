@@ -7,6 +7,7 @@ import { ПРОБИТЫЕ_ГОРИЗОНТ_ATR, найтиЛокальныеУр
 import {
   выполнитьАвтовход,
   дописатьЗащиту,
+  снятьЛишниеЗащиты,
   загрузитьАвтовход,
   задатьАвтовход,
   запомнитьРучнуюЛимитку,
@@ -266,6 +267,23 @@ export function рольОрдера(
 
 export function ценаОрдера(ордер: ОрдерТерминала): number {
   return рольОрдера(ордер) === "лимит" ? ордер.цена : ордер.стоп || ордер.цена;
+}
+
+/** Одна линия тейка и одна стопа. Лишние ордера — на снятие, чтобы на графике не копились пары. */
+export function однаЗащита(
+  позиция: { сторона?: string; tp?: number; sl?: number } | null,
+  ордера: ОрдерТерминала[],
+  цена: number
+): { tp: number; sl: number; лишние: string[] } {
+  const выбрать = (роль: "tp" | "sl", сПозиции: number) => {
+    const свои = ордера.filter((о) => рольОрдера(о, позиция?.сторона) === роль && ценаОрдера(о) > 0);
+    if (!свои.length) return { цена: сПозиции > 0 ? сПозиции : 0, лишние: [] as string[] };
+    const ближе = [...свои].sort((а, б) => Math.abs(ценаОрдера(а) - цена) - Math.abs(ценаОрдера(б) - цена));
+    return { цена: ценаОрдера(ближе[0]), лишние: ближе.slice(1).map((о) => о.id) };
+  };
+  const tp = выбрать("tp", позиция?.tp ?? 0);
+  const sl = выбрать("sl", позиция?.sl ?? 0);
+  return { tp: tp.цена, sl: sl.цена, лишние: [...tp.лишние, ...sl.лишние] };
 }
 
 /** Цена входа: позиция → pending entry → запас (текущая цена). */
@@ -1158,16 +1176,16 @@ export function Терминал({
       else линииRef.current.set(id, свечи.createPriceLine(опции));
     };
 
+    const защитаПозиции = однаЗащита(позицииRef.current[0] ?? null, ордераRef.current, last);
     for (const п of позицииRef.current) {
       const pnl = pnlПозиции(п, last);
       const лонг = п.колво > 0 && !/SHORT/i.test(п.сторона);
       const цвет = pnl >= 0 ? "#22c55e" : "#f43f5e";
       const сторона = лонг ? "Long" : "Short";
       добавить(`pos-${п.сторона}`, п.средняя, цвет, `${сторона} ${форматPnl(pnl)}`, 0);
-      if ((п.tp ?? 0) > 0) добавить(`pos-tp-${п.сторона}`, п.tp!, "#22c55e", подписьTpSl("tp", п.tp!, п.средняя), 0, 2);
-      if ((п.sl ?? 0) > 0) добавить(`pos-sl-${п.сторона}`, п.sl!, "#f43f5e", подписьTpSl("sl", п.sl!, п.средняя), 0, 2);
-      if (п.ликвидация > 0) добавить(`liq-${п.сторона}`, п.ликвидация, "#fb7185", `Ликвидация ${форматЦены(п.ликвидация)}`, 2);
     }
+    if (защитаПозиции.tp > 0) добавить("защита-tp", защитаПозиции.tp, "#22c55e", подписьTpSl("tp", защитаПозиции.tp, база), 0, 2);
+    if (защитаПозиции.sl > 0) добавить("защита-sl", защитаПозиции.sl, "#f43f5e", подписьTpSl("sl", защитаПозиции.sl, база), 0, 2);
 
     const ценаПланаTp = тянем?.план && тянем.роль === "tp" ? тянем.цена : планTpRef.current;
     const ценаПланаSl = тянем?.план && тянем.роль === "sl" ? тянем.цена : планSlRef.current;
@@ -1188,12 +1206,6 @@ export function Терминал({
         const цвет = о.сторона === "BUY" ? "#38bdf8" : "#fb923c";
         const имя = роль === "стоп" ? (о.сторона === "BUY" ? "Stop Buy" : "Stop Sell") : о.сторона === "BUY" ? "Buy" : "Sell";
         добавить(`ord-${о.id}`, цена, цвет, `${имя} ${форматЦены(цена)}`, 2, толщина);
-        if ((о.tp ?? 0) > 0) добавить(`ord-${о.id}-tp`, о.tp!, "#22c55e", подписьTpSl("tp", о.tp!, база), 0, 2);
-        if ((о.sl ?? 0) > 0) добавить(`ord-${о.id}-sl`, о.sl!, "#f43f5e", подписьTpSl("sl", о.sl!, база), 0, 2);
-      } else if (роль === "tp") {
-        добавить(`ord-${о.id}`, цена, "#22c55e", подписьTpSl("tp", цена, база), 2, толщина);
-      } else if (роль === "sl") {
-        добавить(`ord-${о.id}`, цена, "#f43f5e", подписьTpSl("sl", цена, база), 2, толщина);
       }
     }
 
@@ -1261,6 +1273,14 @@ export function Терминал({
   useEffect(() => {
     нарисоватьЛинии();
   }, [ордера, позиции, монета.цена, планTp, планSl, нарисоватьЛинии]);
+
+  useEffect(() => {
+    if (чужой || тянемRef.current) return;
+    const п = позиции[0];
+    if (!п?.колво) return;
+    const лишние = однаЗащита(п, ордера, п.средняя).лишние;
+    if (лишние.length) void снятьЛишниеЗащиты(режим, монета.символ, лишние);
+  }, [ордера, позиции, монета.символ, режим, чужой]);
 
   useEffect(() => {
     const нужно = неХватаетЗащиты();
@@ -1433,19 +1453,19 @@ export function Терминал({
       });
       const масштабСЛиквидацией = (база: () => { priceRange: { minValue: number; maxValue: number } | null } | null) => {
         const info = база();
-        const цены = [
-          ...позицииRef.current.map((п) => п.ликвидация),
-          планTpRef.current,
-          планSlRef.current,
-          ...ордераRef.current.flatMap((о) => [о.tp ?? 0, о.sl ?? 0]),
-          ...позицииRef.current.flatMap((п) => [п.tp ?? 0, п.sl ?? 0]),
-        ].filter((ц) => ц > 0);
+        const защита = однаЗащита(позицииRef.current[0] ?? null, ордераRef.current, ценаRef.current);
+        const цены = [защита.tp, защита.sl, планTpRef.current, планSlRef.current].filter((ц) => ц > 0);
         if (!info?.priceRange || !цены.length) return info;
+        const якорь = ценаRef.current || info.priceRange.maxValue;
+        const размах = Math.max(info.priceRange.maxValue - info.priceRange.minValue, якорь * 0.004);
+        const допуск = Math.max(размах * 0.8, якорь * 0.012);
+        const близкие = цены.filter((ц) => ц >= info.priceRange.minValue - допуск && ц <= info.priceRange.maxValue + допуск);
+        if (!близкие.length) return info;
         return {
           ...info,
           priceRange: {
-            minValue: Math.min(info.priceRange.minValue, ...цены),
-            maxValue: Math.max(info.priceRange.maxValue, ...цены),
+            minValue: Math.min(info.priceRange.minValue, ...близкие),
+            maxValue: Math.max(info.priceRange.maxValue, ...близкие),
           },
         };
       };
