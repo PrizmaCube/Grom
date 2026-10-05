@@ -1,17 +1,60 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   выставитьОрдер,
+  изменитьКолвоОрдера,
   нормализоватьРежим,
   отменитьВсеОрдера,
   отменитьОрдер,
   поставитьПлечо,
   переставитьОрдер,
+  restЗаблокирован,
+  секундПаузыRest,
   снимокСчёта,
   снимокТорговли,
   ценыИсполнения,
+  type Режим,
 } from "@/библиотека/биржа";
 
 const СИМВОЛ = /^[A-Z0-9]{2,15}-USDT$/;
+
+/** Одна защита на позицию за это время: повтор от любой вкладки не ставит второй стоп. */
+const ЗАЩИТА_ЖИВЁТ_МС = 60_000;
+const последниеЗащиты = new Map<string, number>();
+/** Одинаковые запросы, пришедшие одновременно (две вкладки, двойной клик), ждут один ответ биржи. */
+const вПути = new Map<string, Promise<Ответ>>();
+let паузаЗалогирована = 0;
+
+type Ответ = { статус: number; тело: Record<string, unknown> };
+
+const ок = (тело: Record<string, unknown> = {}): Ответ => ({ статус: 200, тело: { ок: true, ...тело } });
+const отказ = (ошибка: string, статус = 400): Ответ => ({ статус, тело: { ошибка } });
+
+function ключЗапроса(действие: string, символ: string, тело: Record<string, unknown>): string {
+  return [действие, символ, тело.id ?? "", тело.позиция ?? "", тело.сторона ?? "", тело.цена ?? "", тело.колво ?? "", тело.плечо ?? "", тело.тип ?? ""].join("|");
+}
+
+function ключЗащиты(действие: string, символ: string, позиция: unknown) {
+  return `${действие}|${символ}|${позиция ?? ""}`;
+}
+
+function забытьЗащиты(символ: string) {
+  for (const ключ of [...последниеЗащиты.keys()]) if (ключ.includes(`|${символ}|`)) последниеЗащиты.delete(ключ);
+}
+
+function логПаузы(текст: string) {
+  if (Date.now() - паузаЗалогирована < 30_000) return;
+  паузаЗалогирована = Date.now();
+  console.warn(`[апи/торг] ${текст}`);
+}
+
+function защитаКЛимитке(тело: Record<string, unknown>) {
+  const sl = Number(тело.sl);
+  const tp = Number(тело.tp);
+  return {
+    ...(sl > 0 ? { stopLoss: { type: "STOP_MARKET", stopPrice: sl, workingType: "CONTRACT_PRICE" } } : {}),
+    ...(tp > 0 ? { takeProfit: { type: "TAKE_PROFIT_MARKET", stopPrice: tp, workingType: "CONTRACT_PRICE" } } : {}),
+  };
+}
 
 export const dynamic = "force-dynamic";
 
@@ -37,8 +80,175 @@ export async function GET(запрос: NextRequest) {
     return NextResponse.json(снимок);
   } catch (ошибка) {
     const сообщение = ошибка instanceof Error ? ошибка.message : "Ошибка снимка";
+    if (/100410/.test(сообщение)) {
+      логПаузы(`снимок ${символ || "все"}: ${сообщение}`);
+      return NextResponse.json({ ошибка: сообщение }, { status: 429 });
+    }
     console.error(`[апи/торг] снимок ${символ || "все"}: ${сообщение}`);
     return NextResponse.json({ ошибка: сообщение }, { status: 502 });
+  }
+}
+
+async function исполнить(режим: Режим, действие: string, символ: string, тело: Record<string, unknown>): Promise<Ответ> {
+  if (действие === "лимит") {
+    const данные = await выставитьОрдер(режим, {
+      symbol: символ,
+      side: тело.сторона,
+      positionSide: тело.позиция,
+      type: "LIMIT",
+      price: тело.цена,
+      quantity: тело.колво,
+      timeInForce: "GTC",
+      ...защитаКЛимитке(тело),
+    });
+    return ок({ ордер: данные });
+  }
+  if (действие === "рынок") {
+    const quantity = Number(тело.колво);
+    if (!(quantity > 0)) return отказ("Нужно количество для рыночного входа");
+    const данные = await выставитьОрдер(режим, {
+      symbol: символ,
+      side: тело.сторона,
+      positionSide: тело.позиция,
+      type: "MARKET",
+      quantity,
+      ...защитаКЛимитке(тело),
+    });
+    return ок({ ордер: данные });
+  }
+  if (действие === "стоп") {
+    const stopPrice = Number(тело.цена);
+    const quantity = Number(тело.колво);
+    if (!(stopPrice > 0) || !(quantity > 0)) return отказ("Нужны цена и количество стопа");
+    // TRIGGER_MARKET открывает позицию по триггеру; STOP_MARKET на BingX ждёт существующую позицию → 109420.
+    const данные = await выставитьОрдер(режим, {
+      symbol: символ,
+      side: тело.сторона,
+      positionSide: тело.позиция,
+      type: "TRIGGER_MARKET",
+      stopPrice,
+      quantity,
+      workingType: "CONTRACT_PRICE",
+    });
+    return ок({ ордер: данные });
+  }
+  if (действие === "tp" || действие === "sl") {
+    const stopPrice = Number(тело.цена);
+    const quantity = Number(тело.колво);
+    if (!(stopPrice > 0)) return отказ("Нужна цена TP/SL");
+    if (!(quantity > 0)) return отказ("Нужно количество позиции для TP/SL");
+    const общие = {
+      symbol: символ,
+      side: тело.сторона,
+      positionSide: тело.позиция,
+      type: действие === "tp" ? "TAKE_PROFIT_MARKET" : "STOP_MARKET",
+      stopPrice,
+      quantity,
+      workingType: "CONTRACT_PRICE",
+    };
+    const хедж = тело.позиция === "LONG" || тело.позиция === "SHORT";
+    if (хедж) return ок({ ордер: await выставитьОрдер(режим, общие) });
+    // Односторонний режим: reduceOnly с количеством; closePosition только без quantity.
+    try {
+      return ок({ ордер: await выставитьОрдер(режим, { ...общие, reduceOnly: "true" }) });
+    } catch (ошибка) {
+      const текст = ошибка instanceof Error ? ошибка.message : "";
+      if (!/109400|reduceOnly|reduce only/i.test(текст)) throw ошибка;
+      const { quantity: _без, ...безКолва } = общие;
+      void _без;
+      return ок({ ордер: await выставитьОрдер(режим, { ...безКолва, closePosition: "true" }) });
+    }
+  }
+  if (действие === "замена") {
+    const тип = String(тело.тип ?? "LIMIT");
+    const лимит = тип === "LIMIT";
+    const данные = await переставитьОрдер(режим, {
+      symbol: символ,
+      cancelOrderId: String(тело.id ?? ""),
+      side: тело.сторона,
+      positionSide: тело.позиция,
+      type: тип,
+      quantity: тело.колво,
+      price: лимит ? тело.цена : undefined,
+      stopPrice: лимит ? undefined : тело.цена,
+      timeInForce: лимит ? "GTC" : undefined,
+      workingType: "CONTRACT_PRICE",
+      ...защитаКЛимитке(тело),
+    });
+    return ок({ данные, ордер: данные });
+  }
+  if (действие === "размер") {
+    const id = String(тело.id ?? "");
+    const quantity = Number(тело.колво);
+    if (!id || !(quantity > 0)) return отказ("Нужны id ордера и количество");
+    try {
+      await изменитьКолвоОрдера(режим, символ, id, quantity);
+      return ок({ ордер: { id } });
+    } catch (ошибка) {
+      const текст = ошибка instanceof Error ? ошибка.message : "";
+      if (/100410|109421|not exist/i.test(текст)) throw ошибка;
+      // amend не взял этот тип ордера — переставляем с новым количеством.
+      const тип = String(тело.тип ?? "LIMIT");
+      const лимит = тип === "LIMIT";
+      const данные = await переставитьОрдер(режим, {
+        symbol: символ,
+        cancelOrderId: id,
+        side: тело.сторона,
+        positionSide: тело.позиция,
+        type: тип,
+        quantity,
+        price: лимит ? тело.цена : undefined,
+        stopPrice: лимит ? undefined : тело.цена,
+        timeInForce: лимит ? "GTC" : undefined,
+        workingType: "CONTRACT_PRICE",
+        ...защитаКЛимитке(тело),
+      });
+      return ок({ ордер: данные });
+    }
+  }
+  if (действие === "отмена") {
+    const рез = await отменитьОрдер(режим, символ, String(тело.id ?? ""));
+    забытьЗащиты(символ);
+    return ок({ уже: рез.уже });
+  }
+  if (действие === "отменаВсе") {
+    await отменитьВсеОрдера(режим, символ);
+    забытьЗащиты(символ);
+    return ок();
+  }
+  if (действие === "закрыть") {
+    const хедж = тело.позиция === "LONG" || тело.позиция === "SHORT";
+    const база = { symbol: символ, side: тело.сторона, positionSide: тело.позиция, type: "MARKET", quantity: тело.колво };
+    await выставитьОрдер(режим, хедж ? база : { ...база, reduceOnly: "true" });
+    return ок();
+  }
+  if (действие === "плечо") {
+    await поставитьПлечо(режим, символ, Number(тело.плечо), String(тело.сторона ?? "BOTH"));
+    return ок();
+  }
+  return отказ("Неизвестное действие");
+}
+
+async function исполнитьБезопасно(режим: Режим, действие: string, символ: string, тело: Record<string, unknown>): Promise<Ответ> {
+  const защита = действие === "tp" || действие === "sl";
+  const ключЗ = ключЗащиты(действие, символ, тело.позиция);
+  if (защита) {
+    if (Date.now() - (последниеЗащиты.get(ключЗ) ?? 0) < ЗАЩИТА_ЖИВЁТ_МС) {
+      return отказ(`${действие.toUpperCase()} уже поставлен минуту назад — второй не ставим`, 409);
+    }
+    последниеЗащиты.set(ключЗ, Date.now());
+  }
+  try {
+    return await исполнить(режим, действие, символ, тело);
+  } catch (ошибка) {
+    const сообщение = ошибка instanceof Error ? ошибка.message : "Ошибка ордера";
+    if (защита) последниеЗащиты.delete(ключЗ);
+    if (/100410/.test(сообщение)) {
+      логПаузы(`${действие} ${символ}: ${сообщение}`);
+      return отказ(сообщение, 429);
+    }
+    console.error(`[апи/торг] ${действие} ${символ}: ${сообщение}`);
+    return отказ(сообщение, 502);
   }
 }
 
@@ -50,171 +260,16 @@ export async function POST(запрос: NextRequest) {
   if (!СИМВОЛ.test(символ)) {
     return NextResponse.json({ ошибка: "Неверный символ" }, { status: 400 });
   }
-  try {
-    if (действие === "лимит") {
-      const параметры: Record<string, unknown> = {
-        symbol: символ,
-        side: тело.сторона,
-        positionSide: тело.позиция,
-        type: "LIMIT",
-        price: тело.цена,
-        quantity: тело.колво,
-        timeInForce: "GTC",
-      };
-      const sl = Number(тело.sl);
-      const tp = Number(тело.tp);
-      if (sl > 0) {
-        параметры.stopLoss = {
-          type: "STOP_MARKET",
-          stopPrice: sl,
-          workingType: "CONTRACT_PRICE",
-        };
-      }
-      if (tp > 0) {
-        параметры.takeProfit = {
-          type: "TAKE_PROFIT_MARKET",
-          stopPrice: tp,
-          workingType: "CONTRACT_PRICE",
-        };
-      }
-      const данные = await выставитьОрдер(режим, параметры);
-      return NextResponse.json({ ок: true, ордер: данные });
-    }
-    if (действие === "рынок") {
-      const quantity = Number(тело.колво);
-      if (!(quantity > 0)) {
-        return NextResponse.json({ ошибка: "Нужно количество для рыночного входа" }, { status: 400 });
-      }
-      const параметры: Record<string, unknown> = {
-        symbol: символ,
-        side: тело.сторона,
-        positionSide: тело.позиция,
-        type: "MARKET",
-        quantity,
-      };
-      const sl = Number(тело.sl);
-      const tp = Number(тело.tp);
-      if (sl > 0) {
-        параметры.stopLoss = {
-          type: "STOP_MARKET",
-          stopPrice: sl,
-          workingType: "CONTRACT_PRICE",
-        };
-      }
-      if (tp > 0) {
-        параметры.takeProfit = {
-          type: "TAKE_PROFIT_MARKET",
-          stopPrice: tp,
-          workingType: "CONTRACT_PRICE",
-        };
-      }
-      const данные = await выставитьОрдер(режим, параметры);
-      return NextResponse.json({ ок: true, ордер: данные });
-    }
-    if (действие === "стоп") {
-      const stopPrice = Number(тело.цена);
-      const quantity = Number(тело.колво);
-      if (!(stopPrice > 0) || !(quantity > 0)) {
-        return NextResponse.json({ ошибка: "Нужны цена и количество стопа" }, { status: 400 });
-      }
-      // TRIGGER_MARKET открывает позицию по триггеру; STOP_MARKET на BingX ждёт существующую позицию → 109420.
-      // TP/SL к TRIGGER нельзя прикрепить — ставятся после входа на клиенте.
-      const данные = await выставитьОрдер(режим, {
-        symbol: символ,
-        side: тело.сторона,
-        positionSide: тело.позиция,
-        type: "TRIGGER_MARKET",
-        stopPrice,
-        quantity,
-        workingType: "CONTRACT_PRICE",
-      });
-      return NextResponse.json({ ок: true, ордер: данные });
-    }
-    if (действие === "tp" || действие === "sl") {
-      const stopPrice = Number(тело.цена);
-      const quantity = Number(тело.колво);
-      if (!(stopPrice > 0)) {
-        return NextResponse.json({ ошибка: "Нужна цена TP/SL" }, { status: 400 });
-      }
-      if (!(quantity > 0)) {
-        return NextResponse.json({ ошибка: "Нужно количество позиции для TP/SL" }, { status: 400 });
-      }
-      const общие = {
-        symbol: символ,
-        side: тело.сторона,
-        positionSide: тело.позиция,
-        type: действие === "tp" ? "TAKE_PROFIT_MARKET" : "STOP_MARKET",
-        stopPrice,
-        quantity,
-        workingType: "CONTRACT_PRICE",
-      };
-      const хедж = тело.позиция === "LONG" || тело.позиция === "SHORT";
-      let данные;
-      if (хедж) {
-        данные = await выставитьОрдер(режим, общие);
-      } else {
-        try {
-          данные = await выставитьОрдер(режим, { ...общие, closePosition: "true" });
-        } catch (ошибка) {
-          const текст = ошибка instanceof Error ? ошибка.message : "";
-          if (!/109400|quantity or stopPrice|closePosition|cannot be used with quantity/i.test(текст)) throw ошибка;
-          данные = await выставитьОрдер(режим, { ...общие, reduceOnly: "true" });
-        }
-      }
-      return NextResponse.json({ ок: true, ордер: данные });
-    }
-    if (действие === "замена") {
-      const тип = String(тело.тип ?? "LIMIT");
-      const лимит = тип === "LIMIT";
-      const tp = Number(тело.tp);
-      const sl = Number(тело.sl);
-      const данные = await переставитьОрдер(режим, {
-        symbol: символ,
-        cancelOrderId: String(тело.id ?? ""),
-        side: тело.сторона,
-        positionSide: тело.позиция,
-        type: тип,
-        quantity: тело.колво,
-        price: лимит ? тело.цена : undefined,
-        stopPrice: лимит ? undefined : тело.цена,
-        timeInForce: лимит ? "GTC" : undefined,
-        workingType: "CONTRACT_PRICE",
-        ...(tp > 0
-          ? { takeProfit: { type: "TAKE_PROFIT_MARKET", stopPrice: tp, workingType: "CONTRACT_PRICE" } }
-          : {}),
-        ...(sl > 0 ? { stopLoss: { type: "STOP_MARKET", stopPrice: sl, workingType: "CONTRACT_PRICE" } } : {}),
-      });
-      return NextResponse.json({ ок: true, данные, ордер: данные });
-    }
-    if (действие === "отмена") {
-      await отменитьОрдер(режим, символ, String(тело.id ?? ""));
-      return NextResponse.json({ ок: true });
-    }
-    if (действие === "отменаВсе") {
-      await отменитьВсеОрдера(режим, символ);
-      return NextResponse.json({ ок: true });
-    }
-    if (действие === "закрыть") {
-      const хедж = тело.позиция === "LONG" || тело.позиция === "SHORT";
-      const база = {
-        symbol: символ,
-        side: тело.сторона,
-        positionSide: тело.позиция,
-        type: "MARKET",
-        quantity: тело.колво,
-        workingType: "CONTRACT_PRICE",
-      };
-      await выставитьОрдер(режим, хедж ? база : { ...база, reduceOnly: "true" });
-      return NextResponse.json({ ок: true });
-    }
-    if (действие === "плечо") {
-      await поставитьПлечо(режим, символ, Number(тело.плечо), String(тело.сторона ?? "BOTH"));
-      return NextResponse.json({ ок: true });
-    }
-    return NextResponse.json({ ошибка: "Неизвестное действие" }, { status: 400 });
-  } catch (ошибка) {
-    const сообщение = ошибка instanceof Error ? ошибка.message : "Ошибка ордера";
-    console.error(`[апи/торг] ${действие} ${символ}: ${сообщение}`);
-    return NextResponse.json({ ошибка: сообщение }, { status: 502 });
+  if (restЗаблокирован()) {
+    логПаузы("биржа на паузе 100410 — ордера не шлём, ждём");
+    return NextResponse.json({ ошибка: `BingX 100410: лимит частоты, пауза ${секундПаузыRest()}с` }, { status: 429 });
   }
+  const ключ = `${режим}|${ключЗапроса(действие, символ, тело)}`;
+  let задача = вПути.get(ключ);
+  if (!задача) {
+    задача = исполнитьБезопасно(режим, действие, символ, тело).finally(() => вПути.delete(ключ));
+    вПути.set(ключ, задача);
+  }
+  const ответ = await задача;
+  return NextResponse.json(ответ.тело, { status: ответ.статус });
 }

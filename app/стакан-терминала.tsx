@@ -64,6 +64,7 @@ export function СтаканТерминала({
   размер,
   линииRef,
   onЦена,
+  onКурсор,
 }: {
   символ: string;
   раскладка: РаскладкаСтакана;
@@ -79,6 +80,8 @@ export function СтаканТерминала({
   линииRef: RefObject<() => ЛинияСтакана[]>;
   /** Клик по строке стакана — как клик по графику (лимитка → TP → SL; Shift — SL, Ctrl — TP). */
   onЦена: (цена: number, кнопки: { shift: boolean; ctrl: boolean }) => void;
+  /** Цена под курсором на стакане (сбоку) — график рисует ту же горизонталь; null — ушли. */
+  onКурсор?: (цена: number | null) => void;
 }) {
   const корень = useRef<HTMLDivElement>(null);
   const холст = useRef<HTMLCanvasElement>(null);
@@ -91,6 +94,8 @@ export function СтаканТерминала({
   раскладкаRef.current = раскладка;
   const onЦенаRef = useRef(onЦена);
   onЦенаRef.current = onЦена;
+  const onКурсорRef = useRef(onКурсор);
+  onКурсорRef.current = onКурсор;
 
   useEffect(() => {
     книга.current = { bids: [], asks: [], t: 0 };
@@ -199,9 +204,18 @@ export function СтаканТерминала({
       if (тянем === "кластеры") колонки.кластеры = Math.round(Math.max(32, Math.min(x, ширина - 112)));
       else if (тянем === "стакан") колонки.стакан = Math.round(Math.max(72, Math.min(ширина - x, ширина - 112)));
       узел.style.cursor = тянем || граньПод(x) ? "col-resize" : "";
+      // Сбоку шкала общая с графиком: горизонталь курсора тянем и на график.
+      const сбоку = раскладкаRef.current === "справа" || раскладкаRef.current === "слева";
+      if (сбоку && !тянем && ценаПоY && мышьY > ШАПКА_PX) {
+        const цена = ценаПоY(мышьY);
+        onКурсорRef.current?.(цена > 0 ? цена : null);
+      } else if (сбоку) {
+        onКурсорRef.current?.(null);
+      }
     };
     const ушли = () => {
       мышьY = null;
+      onКурсорRef.current?.(null);
     };
     const клик = (e: MouseEvent) => {
       if (e.detail > 1 || !ценаПоY || Date.now() - тянулиВ < 400) return;

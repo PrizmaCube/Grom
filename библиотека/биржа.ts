@@ -158,6 +158,35 @@ export function restЗаблокирован(): boolean {
   return Date.now() < блокRestДо;
 }
 
+export function секундПаузыRest(): number {
+  return Math.max(0, Math.ceil((блокRestДо - Date.now()) / 1000));
+}
+
+/**
+ * Лимиты BingX считаются на каждый метод отдельно и на IP жёсткие: ордер/отмена 3/с, почти всё остальное 2/с.
+ * Запросы к одному методу идут по очереди с интервалом — вместо бана 100410 короткое ожидание.
+ */
+const ИНТЕРВАЛ_МЕТОДА_МС: Record<string, number> = {
+  "POST /openApi/swap/v2/trade/order": 340,
+  "DELETE /openApi/swap/v2/trade/order": 340,
+};
+const ИНТЕРВАЛ_ПО_УМОЛЧАНИЮ_МС = 520;
+const МАКС_ОЖИДАНИЕ_МС = 6_000;
+const следующийСлот = new Map<string, number>();
+
+async function занятьСлот(режим: Режим, метод: string, путь: string) {
+  const метка = `${метод} ${путь}`;
+  const ключ = `${режим}|${метка}`;
+  const интервал = ИНТЕРВАЛ_МЕТОДА_МС[метка] ?? ИНТЕРВАЛ_ПО_УМОЛЧАНИЮ_МС;
+  const сейчас = Date.now();
+  const слот = Math.max(сейчас, следующийСлот.get(ключ) ?? 0);
+  if (слот - сейчас > МАКС_ОЖИДАНИЕ_МС) {
+    throw new Error(`BingX: очередь к ${путь} переполнена, повторите через пару секунд`);
+  }
+  следующийСлот.set(ключ, слот + интервал);
+  if (слот > сейчас) await new Promise((r) => setTimeout(r, слот - сейчас));
+}
+
 export async function запросБиржи(
   режим: Режим,
   метод: "GET" | "POST" | "PUT" | "DELETE",
@@ -167,6 +196,7 @@ export async function запросБиржи(
   попытка = 0
 ): Promise<unknown> {
   await ждатьЛимитЧастоты(попытка);
+  await занятьСлот(режим, метод, путь);
 
   const ключ = process.env.BINGX_API_KEY ?? "";
   const секрет = process.env.BINGX_API_SECRET ?? "";
@@ -531,15 +561,33 @@ export async function получитьПлотностиСтакана(
   });
 }
 
+/** listenKey живёт 60 минут; одна на режим для всех вкладок, продлеваем PUT. */
+const ключиПотока = new Map<Режим, { listenKey: string; продлён: number }>();
+const КЛЮЧ_ЖИВЁТ_МС = 50 * 60_000;
+
 export async function получитьКлючПотока(режим: Режим): Promise<{ listenKey: string; ws: string }> {
+  const кэш = ключиПотока.get(режим);
+  if (кэш && Date.now() - кэш.продлён < КЛЮЧ_ЖИВЁТ_МС) {
+    return { listenKey: кэш.listenKey, ws: `${адресПотока(режим)}?listenKey=${кэш.listenKey}` };
+  }
   const данные = (await запросБиржи(режим, "POST", "/openApi/user/auth/userDataStream")) as Record<string, unknown>;
   const listenKey = String(данные.listenKey ?? (данные.data as { listenKey?: string } | undefined)?.listenKey ?? "");
   if (!listenKey) throw new Error("Биржа не выдала listenKey");
+  ключиПотока.set(режим, { listenKey, продлён: Date.now() });
   return { listenKey, ws: `${адресПотока(режим)}?listenKey=${listenKey}` };
 }
 
 export async function продлитьКлючПотока(режим: Режим, listenKey: string): Promise<void> {
-  await запросБиржи(режим, "PUT", "/openApi/user/auth/userDataStream", { listenKey });
+  const кэш = ключиПотока.get(режим);
+  // Другая вкладка уже продлила этот ключ — второй PUT не нужен.
+  if (кэш?.listenKey === listenKey && Date.now() - кэш.продлён < 10 * 60_000) return;
+  try {
+    await запросБиржи(режим, "PUT", "/openApi/user/auth/userDataStream", { listenKey });
+    ключиПотока.set(режим, { listenKey, продлён: Date.now() });
+  } catch (ошибка) {
+    if (кэш?.listenKey === listenKey && !/100410/.test(ошибка instanceof Error ? ошибка.message : "")) ключиПотока.delete(режим);
+    throw ошибка;
+  }
 }
 
 export type ОрдерБиржи = {
@@ -825,25 +873,64 @@ export async function снимокСчёта(режим: Режим, запас�
 }
 
 export async function выставитьОрдер(режим: Режим, параметры: Record<string, unknown>) {
-  const данные = await запросБиржи(режим, "POST", "/openApi/swap/v2/trade/order", параметры);
+  const данные = await запросБиржи(режим, "POST", "/openApi/swap/v2/trade/order", параметры).finally(() =>
+    сброситьКэшСчёта(режим, String(параметры.symbol ?? "") || undefined)
+  );
   const объект = (данные ?? {}) as Record<string, unknown>;
   const ордер = (объект.order && typeof объект.order === "object" ? объект.order : объект) as Record<string, unknown>;
   return разобратьОрдер(ордер) ?? { id: какИд(ордер.orderId ?? ордер.orderID ?? объект.orderId), сырой: объект };
 }
 
-export async function отменитьОрдер(режим: Режим, символ: string, orderId: string) {
-  return запросБиржи(режим, "DELETE", "/openApi/swap/v2/trade/order", { symbol: символ, orderId });
+/** После любой правки ордеров снимок счёта должен идти с биржи, а не из кэша. */
+export function сброситьКэшСчёта(режим: Режим, символ?: string) {
+  if (символ) кэшСнимкаТорговли.delete(`${режим}:${символ}`);
+  else for (const ключ of [...кэшСнимкаТорговли.keys()]) if (ключ.startsWith(`${режим}:`)) кэшСнимкаТорговли.delete(ключ);
+  кэшСнимкаСчёта.delete(`${режим}:счёт`);
+}
+
+/** Ордера уже нет на бирже (исполнен, отменён, не найден) — для отмены это успех. */
+const ОРДЕРА_УЖЕ_НЕТ = /109421|80016|80018|109414|110404|110405|not exist|does not exist|no such order|order.*(filled|canceled|cancelled|closed)|already/i;
+
+export async function отменитьОрдер(режим: Режим, символ: string, orderId: string): Promise<{ уже: boolean }> {
+  if (!orderId) throw new Error("Нет id ордера");
+  try {
+    await запросБиржи(режим, "DELETE", "/openApi/swap/v2/trade/order", { symbol: символ, orderId });
+    return { уже: false };
+  } catch (ошибка) {
+    const текст = ошибка instanceof Error ? ошибка.message : "";
+    if (ОРДЕРА_УЖЕ_НЕТ.test(текст)) return { уже: true };
+    throw ошибка;
+  } finally {
+    сброситьКэшСчёта(режим, символ);
+  }
 }
 
 export async function отменитьВсеОрдера(режим: Режим, символ: string) {
-  return запросБиржи(режим, "DELETE", "/openApi/swap/v2/trade/allOpenOrders", { symbol: символ });
+  try {
+    const данные = (await запросБиржи(режим, "DELETE", "/openApi/swap/v2/trade/allOpenOrders", { symbol: символ })) as Record<string, unknown>;
+    const неСнятые = (Array.isArray(данные?.failed) ? данные.failed : []) as Record<string, unknown>[];
+    const ошибки = неСнятые.filter((о) => !ОРДЕРА_УЖЕ_НЕТ.test(String(о.errorMessage ?? о.msg ?? "")));
+    if (ошибки.length) {
+      throw new Error(`не сняты ${ошибки.length} ордер(а): ${String(ошибки[0].errorMessage ?? ошибки[0].msg ?? "ошибка биржи")}`);
+    }
+    return данные;
+  } finally {
+    сброситьКэшСчёта(режим, символ);
+  }
+}
+
+/** Меняет только количество открытого ордера, id остаётся прежним (POST /openApi/swap/v1/trade/amend). */
+export async function изменитьКолвоОрдера(режим: Режим, символ: string, orderId: string, quantity: number) {
+  return запросБиржи(режим, "POST", "/openApi/swap/v1/trade/amend", { symbol: символ, orderId, quantity }).finally(() =>
+    сброситьКэшСчёта(режим, символ)
+  );
 }
 
 export async function заменитьОрдер(режим: Режим, параметры: Record<string, unknown>) {
   return запросБиржи(режим, "POST", "/openApi/swap/v1/trade/cancelReplace", {
     cancelReplaceMode: "STOP_ON_FAILURE",
     ...параметры,
-  });
+  }).finally(() => сброситьКэшСчёта(режим, String(параметры.symbol ?? "") || undefined));
 }
 
 function рольТипа(тип: string): "tp" | "sl" | "лимит" | "другое" {
@@ -859,50 +946,37 @@ function условныйТип(тип: string): boolean {
   return роль === "tp" || роль === "sl";
 }
 
-async function отменитьТихо(режим: Режим, символ: string, orderId: string): Promise<boolean> {
-  if (!orderId) return false;
+const ЧАСТО_ОДИН_ОРДЕР = /109201|once within 1 second|same order/i;
+
+async function сПовтором<T>(запрос: () => Promise<T>): Promise<T> {
   try {
-    await отменитьОрдер(режим, символ, orderId);
-    return true;
+    return await запрос();
   } catch (ошибка) {
-    const текст = ошибка instanceof Error ? ошибка.message : "";
-    if (/110404|110405|not exist|does not exist|already/i.test(текст)) return false;
-    throw ошибка;
+    if (!ЧАСТО_ОДИН_ОРДЕР.test(ошибка instanceof Error ? ошибка.message : "")) throw ошибка;
+    await new Promise((r) => setTimeout(r, 1100));
+    return запрос();
   }
 }
 
-export async function переставитьОрдер(режим: Режим, параметры: Record<string, unknown>) {
+/**
+ * Перестановка ордера. Возвращает id нового ордера.
+ * TP/SL: сначала ставим новый, потом снимаем старый — позиция ни на миг не остаётся без защиты.
+ * LIMIT: атомарный cancelReplace (STOP_ON_FAILURE); исполненную лимитку не дублируем.
+ * TRIGGER_*: снять, и только если снялся — поставить новый (иначе двойной вход).
+ */
+export async function переставитьОрдер(режим: Режим, параметры: Record<string, unknown>): Promise<{ id: string; старый: string }> {
   const символ = String(параметры.symbol ?? "");
   const id = String(параметры.cancelOrderId ?? параметры.orderId ?? "");
   const тип = String(параметры.type ?? "LIMIT");
   const лимит = тип === "LIMIT";
-  if (лимит) {
-    try {
-      return await заменитьОрдер(режим, параметры);
-    } catch (ошибка) {
-      const текст = ошибка instanceof Error ? ошибка.message : "";
-      if (/109201|once within 1 second|same order/i.test(текст)) {
-        await new Promise((r) => setTimeout(r, 1200));
-        return заменитьОрдер(режим, параметры);
-      }
-      if (!/110405|109400|not exist|NoRetry|symbol not exist/i.test(текст)) throw ошибка;
-    }
-  }
-  const снят = await отменитьТихо(режим, символ, id);
-  if (!снят && условныйТип(тип)) {
-    const роль = рольТипа(тип);
-    const живые = await снимокТорговли(режим, символ).catch(() => null);
-    for (const о of живые?.ордера ?? []) {
-      if (рольТипа(о.тип) === роль) await отменитьТихо(режим, символ, о.id);
-    }
-  }
+  const одностор = !параметры.positionSide || параметры.positionSide === "BOTH";
   const новый: Record<string, unknown> = {
     symbol: символ,
     side: параметры.side,
     positionSide: параметры.positionSide,
     type: тип,
     quantity: параметры.quantity,
-    workingType: параметры.workingType ?? (лимит ? undefined : "CONTRACT_PRICE"),
+    workingType: лимит ? undefined : (параметры.workingType ?? "CONTRACT_PRICE"),
   };
   if (лимит) {
     новый.price = параметры.price;
@@ -912,14 +986,43 @@ export async function переставитьОрдер(режим: Режим, �
   } else {
     новый.stopPrice = параметры.stopPrice ?? параметры.price;
   }
-  try {
-    return await выставитьОрдер(режим, новый);
-  } catch (ошибка) {
-    const текст = ошибка instanceof Error ? ошибка.message : "";
-    if (!/109201|once within 1 second|same order/i.test(текст)) throw ошибка;
-    await new Promise((r) => setTimeout(r, 1200));
-    return выставитьОрдер(режим, новый);
+
+  if (условныйТип(тип)) {
+    // В одностороннем режиме стоп без reduceOnly мог бы открыть встречную позицию.
+    if (одностор) новый.reduceOnly = "true";
+    const ордер = await сПовтором(() => выставитьОрдер(режим, новый));
+    const новыйId = "id" in ордер ? String(ордер.id ?? "") : "";
+    try {
+      await отменитьОрдер(режим, символ, id);
+    } catch (ошибка) {
+      // Старый остался — лишний стоп снимет чистка дублей; позиция при этом защищена.
+      console.warn(`[биржа] старый ${тип} ${символ} не снят:`, ошибка instanceof Error ? ошибка.message : ошибка);
+    }
+    return { id: новыйId, старый: id };
   }
+
+  if (лимит) {
+    let данные: Record<string, unknown>;
+    try {
+      данные = (await сПовтором(() => заменитьОрдер(режим, { ...новый, cancelOrderId: id }))) as Record<string, unknown>;
+    } catch (ошибка) {
+      if (ОРДЕРА_УЖЕ_НЕТ.test(ошибка instanceof Error ? ошибка.message : "")) {
+        throw new Error("лимитка уже исполнена или снята — не переставляем");
+      }
+      throw ошибка;
+    }
+    if (/FAIL/i.test(String(данные.cancelResult ?? ""))) throw new Error("лимитка уже исполнена или снята — не переставляем");
+    const новыйId = какИд(данные.newOrderId ?? данные.orderID ?? данные.orderId);
+    if (/FAIL/i.test(String(данные.newOrderResult ?? "")) || !новыйId) {
+      throw new Error("старая лимитка снята, новую биржа не приняла — поставьте заново");
+    }
+    return { id: новыйId, старый: id };
+  }
+
+  const снятие = await отменитьОрдер(режим, символ, id);
+  if (снятие.уже) throw new Error("ордер уже сработал или снят — не переставляем");
+  const ордер = await сПовтором(() => выставитьОрдер(режим, новый));
+  return { id: "id" in ордер ? String(ордер.id ?? "") : "", старый: id };
 }
 
 export async function поставитьПлечо(режим: Режим, символ: string, плечо: number, сторона: string) {
@@ -1334,10 +1437,11 @@ export async function отобратьРынок(режим: Режим): Promis
   монеты: МонетаСкринера[];
   каталог: КаталогМонета[];
 }> {
+  // Публичные котировки: у них свой лимит, бан подписанных запросов счёта сетку монет не обнуляет.
   const [тикерыСырые, премииСырые, контрактыСырые] = await Promise.all([
-    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/ticker", {}, "live"),
-    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/premiumIndex", {}, "live"),
-    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/contracts", {}, "live"),
+    запросПубличный("/openApi/swap/v2/quote/ticker", {}, "live"),
+    запросПубличный("/openApi/swap/v2/quote/premiumIndex", {}, "live"),
+    запросПубличный("/openApi/swap/v2/quote/contracts", {}, "live"),
   ]);
 
   const активные = new Set(

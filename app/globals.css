@@ -47,12 +47,15 @@ button { font: inherit; }
   overflow: hidden;
 }
 
+/* ПК: одна строка. Планшет: кнопки сверху, счёт отдельной строкой. Телефон: три строки, счёт сеткой 5 ячеек. */
 .шапка-экрана {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "лого кнопки счёт режим";
   align-items: center;
-  gap: 12px;
-  height: 44px;
-  padding: 0 14px;
+  gap: 8px 12px;
+  min-height: 48px;
+  padding: 6px 12px;
   border-radius: 14px;
   border: 1px solid #1c2834;
   background: #0d131a;
@@ -60,6 +63,69 @@ button { font: inherit; }
   position: relative;
   z-index: 30;
 }
+.шапка-лого {
+  grid-area: лого;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.шапка-поток {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 99px;
+  background: #475569;
+}
+.шапка-поток[data-on="true"] { background: #34d399; box-shadow: 0 0 10px #34d399; }
+.шапка-бренд {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.18em;
+  color: #e8eef5;
+  white-space: nowrap;
+}
+.шапка-кнопки {
+  grid-area: кнопки;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.шапка-кнопки .история-кнопка,
+.шапка-кнопки .шапка-авто {
+  height: 30px;
+  white-space: nowrap;
+  flex: none;
+}
+.шапка-кнопки .шапка-авто {
+  min-width: 64px;
+  padding: 0 12px;
+  border: 1px solid #243140;
+  border-radius: 999px;
+  background: #121a22;
+  color: #c5d0db;
+}
+.шапка-кнопки .шапка-авто[data-on="true"] { color: #86efac; border-color: #166534; background: #0f2419; }
+/* Панели истории и избранного открываются под шапкой любой высоты. */
+.шапка-экрана .история-меню { position: static; }
+.шапка-экрана .история-панель,
+.шапка-экрана .избранные-панель {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+}
+.шапка-режим {
+  grid-area: режим;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #64748b;
+  white-space: nowrap;
+}
+.шапка-режим span[data-on="true"] { color: #fff; }
 
 .пинг {
   display: inline-flex;
@@ -86,29 +152,97 @@ button { font: inherit; }
 .пинг-плохо { color: #fda4af; }
 .пинг-плохо .пинг-точка { background: #fb7185; }
 .шапка-счёт {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 28px;
-  padding: 0 10px;
+  grid-area: счёт;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(68px, auto));
+  align-items: stretch;
   border: 1px solid #1c2834;
-  border-radius: 999px;
+  border-radius: 10px;
   background: #101820;
-  font-size: 12px;
+  overflow: hidden;
 }
+.шапка-стат {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  padding: 3px 12px;
+  text-align: center;
+}
+.шапка-стат + .шапка-стат { border-left: 1px solid #1c2834; }
 .шапка-счёт em {
-  margin-right: 5px;
   color: #667588;
-  font-size: 10px;
+  font-size: 9px;
+  line-height: 12px;
   font-style: normal;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
+.шапка-счёт em i { font-style: normal; }
 .шапка-счёт b {
+  font-size: 13px;
+  line-height: 17px;
   font-weight: 600;
   color: #e8eef5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.шапка-счёт .шапка-черта { height: 14px; }
+
+@media (max-width: 1199px) {
+  .шапка-экрана {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "лого кнопки режим"
+      "счёт счёт счёт";
+  }
+  .шапка-счёт { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+
+@media (max-width: 699px) {
+  .шапка-экрана {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "лого режим"
+      "кнопки кнопки"
+      "счёт счёт";
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 12px;
+  }
+  .шапка-кнопки {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .шапка-кнопки .история-кнопка,
+  .шапка-кнопки .шапка-авто {
+    width: 100%;
+    min-width: 0;
+    justify-content: center;
+    padding: 0 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .шапка-кнопки .история-меню { min-width: 0; }
+  .шапка-стат { padding: 4px 2px; }
+  .шапка-счёт em { font-size: 8.5px; letter-spacing: 0.04em; }
+  .шапка-счёт b { font-size: 12px; }
+  .шапка-экрана .история-панель,
+  .шапка-экрана .избранные-панель {
+    left: 0;
+    right: 0;
+    width: auto;
+  }
+}
+
+@media (max-width: 380px) {
+  .шапка-счёт b { font-size: 11px; }
+  .шапка-счёт em { font-size: 8px; letter-spacing: 0.02em; }
+  .шапка-бренд { letter-spacing: 0.1em; }
+}
 
 .сетка {
   min-height: 0;
@@ -737,8 +871,19 @@ button { font: inherit; }
   background: transparent;
   color: #e8eef5;
   font: inherit;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   outline: none;
+}
+.терминал-поле:focus-within { box-shadow: inset 0 0 0 1px #3b4d5e; }
+.терминал-номинал {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 4px;
+  color: #8b9aab;
+  font-size: 11px;
+  white-space: nowrap;
 }
 .терминал-кнопка {
   height: 28px;
@@ -975,40 +1120,122 @@ button { font: inherit; }
   .терминал-таймер { height: 26px; min-width: 38px; padding: 0 6px; }
   .терминал-закрыть { margin-left: auto; }
   .терминал-тело { margin-top: 6px; gap: 6px; }
-  .терминал-рабочая[data-раскладка] > .терминал-стакан { max-height: 40%; }
-  .терминал-рабочая[data-раскладка] > .терминал-график { min-height: 45%; }
+  .терминал-рабочая[data-раскладка="снизу"] > .терминал-стакан,
+  .терминал-рабочая[data-раскладка="сверху"] > .терминал-стакан { max-height: 40%; }
+  .терминал-рабочая[data-раскладка="снизу"] > .терминал-график,
+  .терминал-рабочая[data-раскладка="сверху"] > .терминал-график { min-height: 45%; }
   .терминал-инструменты { top: 6px; left: 6px; }
 }
 
-@media (max-width: 699px) {
-  /* Шапка экрана: логотип и кнопки — первой строкой, счёт — второй, с прокруткой вбок при нехватке места. */
-  .шапка-экрана {
-    height: auto;
-    min-height: 40px;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-    padding: 6px 8px;
+/* ——— Смартфон: терминал только горизонтально ——— */
+.терминал-поверни { display: none; }
+@media (orientation: portrait) {
+  .терминал[data-сенсор="true"] .терминал-поверни {
+    position: absolute;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 24px;
+    text-align: center;
+    background: #070b10;
   }
-  .шапка-правая {
-    flex: 1 1 auto;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 6px 8px;
-    min-width: 0;
+}
+.терминал-поверни-значок {
+  font-size: 56px;
+  line-height: 1;
+  color: #4ade80;
+  animation: поверни 1.6s ease-in-out infinite;
+}
+@keyframes поверни {
+  0%, 20% { transform: rotate(0deg); }
+  60%, 100% { transform: rotate(90deg); }
+}
+.терминал-поверни-текст { font-size: 17px; font-weight: 650; color: #e8eef5; }
+.терминал-поверни-подпись { max-width: 300px; font-size: 13px; line-height: 1.45; color: #8b9aab; }
+.терминал-поверни-кнопки { display: flex; gap: 10px; margin-top: 6px; }
+.терминал-поверни-кнопки .терминал-кнопка { height: 40px; min-width: 120px; font-size: 14px; border-radius: 10px; }
+
+@media (orientation: landscape) {
+  /* Горизонтальный телефон: одна строка управления, график + стакан справа + узкая колонка ордеров. */
+  .терминал[data-сенсор="true"] {
+    padding: max(4px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
   }
-  .шапка-счёт {
-    order: 10;
-    flex: 1 1 100%;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    height: auto;
-    gap: 4px 10px;
-    padding: 5px 10px;
-    border-radius: 12px;
+  .терминал[data-сенсор="true"] .терминал-шапка { padding: 4px 6px; gap: 2px; border-radius: 10px; }
+  .терминал[data-сенсор="true"] .терминал-верх {
+    flex-wrap: nowrap;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .терминал[data-сенсор="true"] .терминал-верх::-webkit-scrollbar { display: none; }
+  .терминал[data-сенсор="true"] .терминал-статы,
+  .терминал[data-сенсор="true"] .терминал-верх > .шапка-черта,
+  .терминал[data-сенсор="true"] .терминал-изм { display: none; }
+  .терминал[data-сенсор="true"] .терминал-тикер,
+  .терминал[data-сенсор="true"] .терминал-цена { font-size: 13px; }
+  .терминал[data-сенсор="true"] .терминал-позиция { order: 0; font-size: 11px; }
+  .терминал[data-сенсор="true"] .терминал-действия {
+    flex: none;
+    flex-wrap: nowrap;
+    order: 0;
+    margin-left: auto;
+    gap: 4px;
+  }
+  /* Пальцем: кнопки не мельче 30px. */
+  .терминал[data-сенсор="true"] .терминал-кнопка,
+  .терминал[data-сенсор="true"] .терминал-поле,
+  .терминал[data-сенсор="true"] .терминал-таймер { height: 30px; }
+  .терминал[data-сенсор="true"] .терминал-сторона button,
+  .терминал[data-сенсор="true"] .тф { height: 26px; }
+  .терминал[data-сенсор="true"] .терминал-поле input { width: 40px; font-size: 13px; }
+  .терминал[data-сенсор="true"] .терминал-статус {
+    min-height: 0;
+    font-size: 10px;
+    line-height: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .терминал[data-сенсор="true"] .терминал-ошибка {
+    margin-top: 3px;
+    padding: 3px 8px;
     font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .шапка-счёт > .шапка-черта { display: none; }
-  .шапка-счёт > span { flex: none; white-space: nowrap; }
+  .терминал[data-сенсор="true"] .терминал-тело {
+    margin-top: 4px;
+    gap: 4px;
+    grid-template-columns: minmax(0, 1fr) 148px;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .терминал[data-сенсор="true"] .терминал-рабочая > .терминал-график { min-height: 0; border-radius: 10px; }
+  .терминал[data-сенсор="true"] .терминал-рабочая[data-раскладка="справа"] > .терминал-стакан {
+    height: 100%;
+    max-height: none;
+    width: clamp(170px, 32%, 300px) !important;
+    border-radius: 10px;
+  }
+  .терминал[data-сенсор="true"] .терминал-рабочая[data-раскладка="справа"] > .терминал-край { width: 4px; }
+  .терминал[data-сенсор="true"] .терминал-боковая {
+    max-height: none;
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+    gap: 4px;
+  }
+  .терминал[data-сенсор="true"] .терминал-карточка { min-width: 0; padding: 6px 8px; border-radius: 10px; }
+  .терминал[data-сенсор="true"] .терминал-подсказка { display: none; }
+  .терминал[data-сенсор="true"] .терминал-инструменты { top: 4px; left: 4px; gap: 4px; }
+  .терминал[data-сенсор="true"] .терминал-инструмент { height: 28px; min-width: 32px; }
+}
+
+@media (max-width: 699px) {
   .карточка { min-height: 46dvh; }
 }
 
@@ -1034,9 +1261,6 @@ button { font: inherit; }
 }
 
 @media (max-width: 699px) {
-  .шапка-экрана {
-    border-radius: 12px;
-  }
   .тф {
     min-width: 28px;
     padding: 0 4px;
@@ -1153,12 +1377,6 @@ button { font: inherit; }
 .история-ошибка { color: #fb7185; }
 
 @media (max-width: 699px) {
-  .история-панель {
-    top: calc(8px + 40px + 8px);
-    right: 8px;
-    left: 8px;
-    width: auto;
-  }
   .история-колонки,
   .история-ряд {
     grid-template-columns: 64px 1fr 44px 56px 70px;
