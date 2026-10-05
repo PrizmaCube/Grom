@@ -496,6 +496,39 @@ async function логАвто(тело: Record<string, unknown>) {
 const защитаУже = new Map<string, number>();
 const снятыеЗащиты = new Set<string>();
 
+let паузаБиржиДо = 0;
+let срочныхЗапросов = 0;
+
+/** Пока клик несёт ордер, фон не занимает тот же лимит биржи. */
+export function начатьСрочныйЗапрос() {
+  срочныхЗапросов += 1;
+}
+
+export function кончитьСрочныйЗапрос() {
+  срочныхЗапросов = Math.max(0, срочныхЗапросов - 1);
+}
+
+export function идётСрочныйЗапрос(): boolean {
+  return срочныхЗапросов > 0;
+}
+
+/** BingX 100410: пока пауза не кончилась, новые ордера только усугубляют бан. */
+export function биржаНаПаузе(): boolean {
+  return Date.now() < паузаБиржиДо;
+}
+
+export function учестьЛимитБиржи(текст: string): boolean {
+  if (!/100410|109429|лимит частоты/i.test(текст)) return false;
+  const сек = Number(текст.match(/пауза\s+(\d+)/i)?.[1] ?? 45);
+  паузаБиржиДо = Math.max(паузаБиржиДо, Date.now() + Math.min(Math.max(сек, 5), 300) * 1000);
+  return true;
+}
+
+export function текстПаузыБиржи(): string {
+  const сек = Math.ceil((паузаБиржиДо - Date.now()) / 1000);
+  return сек > 0 ? `биржа на паузе ${сек} с` : "";
+}
+
 /** Снимает повторные TP/SL, оставляя на бирже одну пару. */
 export async function снятьЛишниеЗащиты(режим: Режим, символ: string, ids: string[]) {
   for (const id of ids) {
@@ -523,6 +556,7 @@ export async function дописатьЗащиту(сигнал: {
   tp: number;
   dual?: boolean;
 }): Promise<string> {
+  if (биржаНаПаузе() || идётСрочныйЗапрос()) return текстПаузыБиржи() || "ждём клик";
   const { спека, dual } = await взятьСпеку(сигнал.режим, сигнал.символ);
   const шаг = спека.шагЦены || 10 ** -Math.max(0, спека.точностьЦены || 6);
   const sl = округлить(сигнал.sl, шаг);
@@ -540,6 +574,7 @@ export async function дописатьЗащиту(сигнал: {
       await логАвто({ символ: сигнал.символ, событие: "sl_авто", sl, tp });
     } catch (e) {
       ошибка = e instanceof Error ? e.message : String(e);
+      if (учестьЛимитБиржи(ошибка)) защитаУже.set(`${сигнал.символ}:sl`, паузаБиржиДо);
       await логАвто({ символ: сигнал.символ, событие: "sl_ошибка", ошибка, sl });
     }
   }
@@ -551,6 +586,7 @@ export async function дописатьЗащиту(сигнал: {
     } catch (e) {
       const текст = e instanceof Error ? e.message : String(e);
       ошибка = ошибка || текст;
+      if (учестьЛимитБиржи(текст)) защитаУже.set(`${сигнал.символ}:tp`, паузаБиржиДо);
       await логАвто({ символ: сигнал.символ, событие: "tp_ошибка", ошибка: текст, tp });
     }
   }
@@ -558,13 +594,17 @@ export async function дописатьЗащиту(сигнал: {
 }
 
 async function torg(режим: Режим, тело: Record<string, unknown>) {
+  if (биржаНаПаузе()) throw new Error(текстПаузыБиржи());
   const ответ = await fetch(`/api/torg?режим=${режим}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(тело),
   });
   const json = await ответ.json();
-  if (json.ошибка) throw new Error(String(json.ошибка));
+  if (json.ошибка) {
+    учестьЛимитБиржи(String(json.ошибка));
+    throw new Error(String(json.ошибка));
+  }
   return json;
 }
 

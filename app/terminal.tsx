@@ -8,6 +8,11 @@ import { среднийХод } from "./уровни";
 import {
   выполнитьАвтовход,
   дописатьЗащиту,
+  биржаНаПаузе,
+  учестьЛимитБиржи,
+  текстПаузыБиржи,
+  начатьСрочныйЗапрос,
+  кончитьСрочныйЗапрос,
   снятьЛишниеЗащиты,
   загрузитьАвтовход,
   задатьАвтовход,
@@ -395,6 +400,7 @@ export function Терминал({
   const dualRef = useRef(false);
   const объемRef = useRef(10);
   const плечоRef = useRef(10);
+  const плечоНаБирже = useRef("");
   const входRef = useRef<"LONG" | "SHORT">("LONG");
   const планTpRef = useRef(0);
   const планSlRef = useRef(0);
@@ -701,7 +707,12 @@ export function Терминал({
 
   const действие = useCallback(
     async (тело: Record<string, unknown>, тихий = false) => {
+      if (биржаНаПаузе()) {
+        if (!тихий) setОшибка(текстПаузыБиржи());
+        return undefined;
+      }
       if (!тихий) setЗанято(true);
+      начатьСрочныйЗапрос();
       try {
         const ответ = await fetch(`/api/torg?режим=${режим}`, {
           method: "POST",
@@ -711,16 +722,15 @@ export function Терминал({
         const json = await ответ.json();
         if (json.ошибка) throw new Error(json.ошибка);
         setОшибка("");
-        if (!тихий) {
-          await снимок();
-          onСчёт?.();
-        }
+        if (!тихий) setЗанято(false);
         return json;
       } catch (e) {
         const сообщение = e instanceof Error ? e.message : "Ошибка ордера";
-        if (!тихий && !/100410|лимит частоты|109429/i.test(сообщение)) setОшибка(сообщение);
+        if (учестьЛимитБиржи(сообщение)) setОшибка(сообщение);
+        else if (!тихий) setОшибка(сообщение);
         return undefined;
       } finally {
+        кончитьСрочныйЗапрос();
         if (!тихий) setЗанято(false);
       }
     },
@@ -803,7 +813,11 @@ export function Терминал({
       };
       setОрдера((прошлые) => [...прошлые.filter((о) => о.id !== id), черновик]);
       const сторонаПлеча = dualRef.current ? позиция : "BOTH";
-      await действие({ действие: "плечо", плечо: плечоRef.current, сторона: сторонаПлеча }, true);
+      const ключПлеча = `${монета.символ}:${плечоRef.current}:${сторонаПлеча}`;
+      if (плечоНаБирже.current !== ключПлеча) {
+        const плечоОтвет = await действие({ действие: "плечо", плечо: плечоRef.current, сторона: сторонаПлеча }, true);
+        if (плечоОтвет) плечоНаБирже.current = ключПлеча;
+      }
       const тело: Record<string, unknown> = {
         действие: черезРынок ? "стоп" : "лимит",
         сторона,
@@ -1299,8 +1313,7 @@ export function Терминал({
     void (async () => {
       const отмена = await действие({ действие: "отмена", id: вход.id }, true);
       if (!отмена) {
-        доборВхода.current.delete(вход.id);
-        запроситьСнимок(true);
+        if (!биржаНаПаузе()) доборВхода.current.delete(вход.id);
         return;
       }
       const рынок = await действие({
@@ -1451,7 +1464,7 @@ export function Терминал({
     return () => {
       отмена = true;
     };
-  }, [автовход, картина, позиции, ордера, монета.символ, монета.цена, режим, чужой, запроситьСнимок]);
+  }, [автовход, позиции, ордера, монета.символ, режим, чужой, запроситьСнимок]);
 
   useEffect(() => {
     нарисоватьПлотностиRef.current?.(плотности);

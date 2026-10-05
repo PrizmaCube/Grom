@@ -755,7 +755,7 @@ function Карточка({
     return () => {
       отмена = true;
     };
-  }, [картина, позиция, ордера, режим, монета.символ, монета.цена, чужой, onСчёт]);
+  }, [позиция, ордера, режим, монета.символ, чужой, onСчёт]);
 
   useEffect(() => {
     if (!позиция?.колво) return;
@@ -1717,10 +1717,8 @@ export default function Страница() {
   // Эквити меняется с ценой (нереализованный PnL) — WS его не шлёт, освежаем REST.
   useEffect(() => {
     void загрузитьИтогPnl(режим);
-    const таймерБаланса = window.setInterval(() => void загрузитьБаланс(режим), 15_000);
     const таймерИтога = window.setInterval(() => void загрузитьИтогPnl(режим), 60_000);
     return () => {
-      window.clearInterval(таймерБаланса);
       window.clearInterval(таймерИтога);
     };
   }, [режим, загрузитьБаланс, загрузитьИтогPnl]);
@@ -1792,18 +1790,11 @@ export default function Страница() {
     void загрузитьРынок(режим);
     void загрузитьСчёт(режим);
     const рынокТаймер = window.setInterval(() => void загрузитьРынок(режим), 5 * 60 * 1000);
-    const счётТаймер = window.setInterval(() => void загрузитьСчёт(режим), 2 * 60_000);
-    const наЯвь = () => {
-      if (!document.hidden) void загрузитьСчёт(режим);
-    };
-    window.addEventListener("focus", наЯвь);
-    document.addEventListener("visibilitychange", наЯвь);
+    const счётТаймер = window.setInterval(() => void загрузитьСчёт(режим), 5 * 60_000);
     return () => {
       window.clearInterval(рынокТаймер);
       window.clearInterval(счётТаймер);
       window.clearTimeout(счётДебаунс.current);
-      window.removeEventListener("focus", наЯвь);
-      document.removeEventListener("visibilitychange", наЯвь);
     };
   }, [режим, загрузитьРынок, загрузитьСчёт]);
 
@@ -1827,7 +1818,20 @@ export default function Страница() {
           if (событие.e === "ACCOUNT_UPDATE") {
             const usdt = пакет.a?.B?.find((б) => б.a === "USDT" || б.a === "VST") ??
               ((пакет as { data?: { a?: { B?: { a?: string; wb?: string; cw?: string }[] } } }).data?.a?.B ?? []).find((б) => б.a === "USDT" || б.a === "VST");
-            if (usdt) запроситьБаланс(режим);
+            const кошелёк = числоСчёта(usdt?.wb);
+            const доступно = числоСчёта(usdt?.cw);
+            if (usdt && (кошелёк || доступно)) {
+              setБаланс((был) => {
+                const бумажник = кошелёк || был.кошелёк;
+                return {
+                  ...был,
+                  кошелёк: бумажник,
+                  доступно: доступно || был.доступно,
+                  эквити: бумажник + был.нереализовано,
+                  устарело: "",
+                };
+              });
+            }
             if (событие.позиции?.length) {
               const были = позицииRef.current;
               setПозиции((прошлые) => {
@@ -1846,7 +1850,6 @@ export default function Страница() {
               );
               if (закрылась) обновитьПослеСделки(режим);
             }
-            void запроситьСчёт(режим);
           }
           if (событие.ордер) {
             const ордер = событие.ордер;
@@ -1862,9 +1865,6 @@ export default function Страница() {
               ордераRef.current = след;
               return след;
             });
-            if (/FILL|CANCELED|CANCELLED|EXPIRED/i.test(ордер.статус)) {
-              void запроситьСчёт(режим);
-            }
             if (/FILL/i.test(ордер.статус)) {
               const внутренний = какОбъект(пакет.data);
               const сыройОрдер = какОбъект(пакет.o ?? внутренний.o ?? пакет.order ?? внутренний.order);
@@ -1908,10 +1908,7 @@ export default function Страница() {
           return;
         }
       }
-      if (пакет.e === "ACCOUNT_UPDATE") {
-        if (пакет.a?.B?.some((б) => б.a === "USDT" || б.a === "VST")) запроситьБаланс(режим);
-        return;
-      }
+      if (пакет.e === "ACCOUNT_UPDATE") return;
       const тип = пакет.dataType ?? "";
       const сырые = пакет.data;
       if (!тип || сырые == null) return;
