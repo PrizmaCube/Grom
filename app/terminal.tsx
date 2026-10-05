@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as PointerEventReact, type RefObject } from "react";
 import { защитаДляПозиции, type КартинаПробоя, type ПланВхода } from "./картина";
 import { НАКЛОНОВ_НА_ГРАФИКЕ, ОКНО_МОЗГА, думать, мозгВедёт, подключитьМозг } from "./мозг";
-import { выбратьРабочийУровень, ценаРабочегоУровня } from "./рабочий-уровень";
+import { выбратьРабочийУровень, ценаРабочегоУровня, СВЕЧЕЙ_УРОВНЯ } from "./рабочий-уровень";
 import { среднийХод } from "./уровни";
 import {
   выполнитьАвтовход,
@@ -16,7 +16,6 @@ import {
   АВТО_ПЛЕЧО,
   АВТО_МАКС_ПОЗИЦИЙ,
 } from "./автовход";
-import { точкиНаклона } from "@/библиотека/наклоны";
 import { ПЛОТНОСТЕЙ_НА_ГРАФИКЕ, плотностиУЛинии } from "@/библиотека/стакан";
 import { ЛинейкаГрафика } from "./линейка";
 import { круглаяЦена } from "@/библиотека/круглые";
@@ -1632,34 +1631,42 @@ export function Терминал({
             continue;
           }
           серия.applyOptions({ color: у.kind === "high" ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)", lineWidth: 2 });
+          const хвост = бары.slice(-СВЕЧЕЙ_УРОВНЯ);
+          const старт = хвост[0]?.time;
+          if (!старт || Number(старт) >= Number(конец)) {
+            серия.setData([]);
+            continue;
+          }
           серия.setData([
-            { time: у.time, value: у.price },
+            { time: старт, value: у.price },
             { time: конец, value: у.price },
           ]);
         }
         for (let i = 0; i < НАКЛОНОВ_НА_ГРАФИКЕ; i += 1) {
           const н = наклоны[i];
           const серия = серииНаклонов[i];
-          if (!н) {
+          const хвост = окно.slice(-СВЕЧЕЙ_УРОВНЯ);
+          if (!н || хвост.length < 2) {
             серия.setData([]);
             continue;
           }
-          const точки = точкиНаклона(
-            н,
-            окно.map((б) => ({ time: Number(б.time) }))
-          );
-          if (точки.length < 2) {
-            серия.setData([]);
-            continue;
-          }
+          const iСтарт = окно.length - хвост.length;
+          const iКонец = окно.length - 1;
+          const y = (индекс: number) => н.p0 + н.slope * (индекс - н.i0);
+          const точка = (бар: { time?: unknown }, индекс: number) => {
+            const сырое = Number(бар.time);
+            const time = сырое > 10_000_000_000 ? Math.floor(сырое / 1000) : Math.floor(сырое);
+            return { time: time as UTC, value: y(индекс) };
+          };
           серия.applyOptions({
             color: н.kind === "high" ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)",
             // Живая линия сплошная, пробитая — пунктир до точки пробоя.
             lineStyle: н.пробит ? 2 : 0,
           });
-          серия.setData(точки.map((т) => ({ time: т.time as UTC, value: т.value })));
+          const конецЛинии = точка(хвост[хвост.length - 1], iКонец);
+          серия.setData([точка(хвост[0], iСтарт), конецЛинии]);
           // Живая наклонка — на стакан её текущую цену (последняя точка линии).
-          const сейчас = точки[точки.length - 1]?.value;
+          const сейчас = конецЛинии.value;
           if (!н.пробит && сейчас > 0) {
             дляСтакана.push({
               цена: сейчас,

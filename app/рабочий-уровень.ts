@@ -16,7 +16,7 @@ export type РабочийУровень = {
 
 const ПЕРИОД = 4;
 /** Только свежая структура: последние 90 свечей. На 1m это полтора часа. */
-const СВЕЧЕЙ_УРОВНЯ = 90;
+export const СВЕЧЕЙ_УРОВНЯ = 90;
 
 function секунды(time: number | string): number {
   const n = Number(time);
