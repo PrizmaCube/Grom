@@ -6,7 +6,7 @@ import { защитаДляПозиции, type КартинаПробоя } fro
 import { записатьСделку } from "./лента";
 import { опубликоватьРынок } from "./шина-рынка";
 import { НАКЛОНОВ_НА_ГРАФИКЕ, ОКНО_МОЗГА, думать, мозгВедёт, подключитьМозг, подписатьсяНаМозг } from "./мозг";
-import { выбратьРабочийУровень, ценаРабочегоУровня, СВЕЧЕЙ_УРОВНЯ } from "./рабочий-уровень";
+import { выбратьРабочийУровень, ценаРабочегоУровня } from "./рабочий-уровень";
 import { среднийХод } from "./уровни";
 import {
   выполнитьАвтовход,
@@ -1047,39 +1047,33 @@ function Карточка({
             color: у.kind === "high" ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)",
             lineWidth: 2,
           });
-          const хвост = бары.slice(-СВЕЧЕЙ_УРОВНЯ);
-          const старт = хвост[0]?.time;
-          if (!старт || Number(старт) >= Number(конец)) {
-            серия.setData([]);
-            continue;
-          }
           серия.setData([
-            { time: старт, value: у.price },
+            { time: у.time, value: у.price },
             { time: конец, value: у.price },
           ]);
         }
         for (let i = 0; i < НАКЛОНОВ_НА_ГРАФИКЕ; i += 1) {
           const н = наклоны[i];
           const серия = серииНаклонов[i];
-          const хвост = окно.slice(-СВЕЧЕЙ_УРОВНЯ);
-          if (!н || хвост.length < 2) {
+          const барСтарта = окно[н?.i0 ?? -1];
+          const барКонца = окно[окно.length - 1];
+          if (!н || !барСтарта || !барКонца) {
             серия.setData([]);
             continue;
           }
-          const iСтарт = окно.length - хвост.length;
-          const iКонец = окно.length - 1;
-          const y = (индекс: number) => н.p0 + н.slope * (индекс - н.i0);
-          const точка = (бар: { time?: unknown }, индекс: number) => {
-            const сырое = Number(бар.time);
-            const time = сырое > 10_000_000_000 ? Math.floor(сырое / 1000) : Math.floor(сырое);
-            return { time: time as UTC, value: y(индекс) };
+          const время = (сырое: unknown) => {
+            const n = Number(сырое);
+            return (n > 10_000_000_000 ? Math.floor(n / 1000) : Math.floor(n)) as UTC;
           };
           серия.applyOptions({
             color: н.kind === "high" ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)",
             // Живая линия сплошная, пробитая — пунктир до точки пробоя.
             lineStyle: н.пробит ? 2 : 0,
           });
-          серия.setData([точка(хвост[0], iСтарт), точка(хвост[хвост.length - 1], iКонец)]);
+          серия.setData([
+            { time: время(барСтарта.time), value: н.p0 },
+            { time: время(барКонца.time), value: н.p0 + н.slope * (окно.length - 1 - н.i0) },
+          ]);
         }
       };
 
