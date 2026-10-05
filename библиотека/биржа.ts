@@ -171,19 +171,27 @@ const ИНТЕРВАЛ_МЕТОДА_МС: Record<string, number> = {
   "DELETE /openApi/swap/v2/trade/order": 340,
 };
 const ИНТЕРВАЛ_ПО_УМОЛЧАНИЮ_МС = 520;
+/** Все подписанные запросы с IP вместе — не чаще ~6 в секунду (пачка при загрузке вкладки ловила 100410). */
+const ОБЩИЙ_ИНТЕРВАЛ_МС = 170;
 const МАКС_ОЖИДАНИЕ_МС = 6_000;
 const следующийСлот = new Map<string, number>();
+let общийСлот = 0;
+/** Ордера и отмены идут первыми: фон (история, снимки) ждёт, торговля — нет. */
+const ТОРГОВЫЕ_ПУТИ = /\/trade\/(order|amend|cancelReplace|allOpenOrders|leverage)$/;
 
 async function занятьСлот(режим: Режим, метод: string, путь: string) {
   const метка = `${метод} ${путь}`;
   const ключ = `${режим}|${метка}`;
   const интервал = ИНТЕРВАЛ_МЕТОДА_МС[метка] ?? ИНТЕРВАЛ_ПО_УМОЛЧАНИЮ_МС;
+  const торговый = метод !== "GET" && ТОРГОВЫЕ_ПУТИ.test(путь);
   const сейчас = Date.now();
-  const слот = Math.max(сейчас, следующийСлот.get(ключ) ?? 0);
+  const слотМетода = Math.max(сейчас, следующийСлот.get(ключ) ?? 0);
+  const слот = торговый ? слотМетода : Math.max(слотМетода, общийСлот);
   if (слот - сейчас > МАКС_ОЖИДАНИЕ_МС) {
     throw new Error(`BingX: очередь к ${путь} переполнена, повторите через пару секунд`);
   }
   следующийСлот.set(ключ, слот + интервал);
+  общийСлот = Math.max(общийСлот, слот) + ОБЩИЙ_ИНТЕРВАЛ_МС;
   if (слот > сейчас) await new Promise((r) => setTimeout(r, слот - сейчас));
 }
 
@@ -481,8 +489,18 @@ export async function получитьСвечи(
   return внеОчереди ? работа() : сОграничениемСвечей(работа);
 }
 
+const кэшБаланса = new Map<Режим, { время: number; данные: unknown }>();
+
 export async function получитьБаланс(режим: Режим) {
-  const данные = await запросБиржи(режим, "GET", "/openApi/swap/v3/user/balance");
+  // Несколько вкладок и автовход спрашивают баланс почти одновременно — один запрос на 3 секунды.
+  const кэш = кэшБаланса.get(режим);
+  const данные =
+    кэш && Date.now() - кэш.время < 3_000
+      ? кэш.данные
+      : await запросБиржи(режим, "GET", "/openApi/swap/v3/user/balance").then((д) => {
+          кэшБаланса.set(режим, { время: Date.now(), данные: д });
+          return д;
+        });
   const список = Array.isArray(данные) ? данные : данные ? [данные] : [];
   const usdt =
     список.find((строка) => ["USDT", "VST"].includes(String((строка as { asset?: string }).asset ?? "").toUpperCase())) ??
@@ -725,7 +743,7 @@ async function метаТорговли(режим: Режим, символ: st
   const [плечоРез, dualРез, контрактыРез] = await Promise.allSettled([
     запросБиржи(режим, "GET", "/openApi/swap/v2/trade/leverage", { symbol: символ }),
     запросБиржи(режим, "GET", "/openApi/swap/v1/positionSide/dual"),
-    запросБиржи(режим, "GET", "/openApi/swap/v2/quote/contracts", { symbol: символ }, "live"),
+    запросПубличный("/openApi/swap/v2/quote/contracts", { symbol: символ }, "live"),
   ]);
   const плечоСырое = плечоРез.status === "fulfilled" ? плечоРез.value : {};
   const dualСырой = dualРез.status === "fulfilled" ? dualРез.value : {};
@@ -1191,7 +1209,8 @@ export async function историяСделок(режим: Режим, _зап
   const ключКэша = `история:${режим}`;
   const сейчас = Date.now();
   const кэш = кэшИстории.get(ключКэша);
-  if (!сброситьКэш && кэш && сейчас - кэш.время < 12_000) return кэш.сделки;
+  // «Срочно» после сделки — но не чаще раза в 3 с на все вкладки.
+  if (кэш && сейчас - кэш.время < (сброситьКэш ? 3_000 : 12_000)) return кэш.сделки;
 
   const конец = сейчас;
   const начало = конец - 7 * 24 * 60 * 60 * 1000;

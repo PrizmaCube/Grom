@@ -1703,7 +1703,7 @@ export default function Страница() {
       for (const id of историяТаймеры.current) window.clearTimeout(id);
       историяТаймеры.current = [];
       // Сразу + ещё раз: биржа иногда отдаёт fill/income с задержкой (особенно SL/TP).
-      const попытки = [0, 800, 2500, 6000];
+      const попытки = [400, 3500];
       for (const задержка of попытки) {
         const id = window.setTimeout(() => {
           void загрузитьИсторию(текущийРежим, true, true);
@@ -1718,7 +1718,9 @@ export default function Страница() {
   // Эквити меняется с ценой (нереализованный PnL) — WS его не шлёт, освежаем REST.
   useEffect(() => {
     void загрузитьИтогPnl(режим);
-    const таймерИтога = window.setInterval(() => void загрузитьИтогPnl(режим), 60_000);
+    const таймерИтога = window.setInterval(() => {
+      if (!document.hidden) void загрузитьИтогPnl(режим);
+    }, 60_000);
     return () => {
       window.clearInterval(таймерИтога);
     };
@@ -1749,11 +1751,12 @@ export default function Страница() {
 
   useEffect(() => {
     void загрузитьИсторию(режим, false);
-    const тихий = () => void загрузитьИсторию(режим, true, false);
-    // Чаще, когда есть позиции — SL/TP иногда не приходят по WS.
+    // Закрытия сделок приходят по WS (и тогда история грузится сразу) — фоновая сверка редкая.
+    // Скрытая вкладка не опрашивает: несколько открытых вкладок не умножают запросы к бирже.
     const таймер = window.setInterval(() => {
-      тихий();
-    }, позицииRef.current.length ? 20_000 : 45_000);
+      if (document.hidden) return;
+      void загрузитьИсторию(режим, true, false);
+    }, 30_000);
     return () => {
       window.clearInterval(таймер);
       window.clearTimeout(историяДебаунс.current);
@@ -1762,13 +1765,6 @@ export default function Страница() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [режим]);
-
-  // Ускоряем опрос истории, пока открыта позиция — без срочно каждый раз (иначе 100410).
-  useEffect(() => {
-    if (!позиции.length) return;
-    const таймер = window.setInterval(() => void загрузитьИсторию(режим, true, false), 25_000);
-    return () => window.clearInterval(таймер);
-  }, [режим, позиции.length, загрузитьИсторию]);
 
   useEffect(() => {
     try {
@@ -1811,7 +1807,9 @@ export default function Страница() {
 
   // Поток счёта жив — ордера и позиции идут по WS, REST раз в 5 минут для сверки. Нет потока — сверяем чаще.
   useEffect(() => {
-    const таймер = window.setInterval(() => void загрузитьСчёт(режим), счётЖив ? 5 * 60_000 : 20_000);
+    const таймер = window.setInterval(() => {
+      if (!document.hidden) void загрузитьСчёт(режим);
+    }, счётЖив ? 5 * 60_000 : 20_000);
     return () => window.clearInterval(таймер);
   }, [режим, счётЖив, загрузитьСчёт]);
 

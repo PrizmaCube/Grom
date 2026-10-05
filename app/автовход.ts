@@ -569,6 +569,11 @@ export function биржаНаПаузе(): boolean {
   return Date.now() < паузаБиржиДо;
 }
 
+/** Сколько мс до конца паузы BingX (0 — паузы нет): отложенные TP/SL повторяем сразу после неё. */
+export function паузаБиржиОсталось(): number {
+  return Math.max(0, паузаБиржиДо - Date.now());
+}
+
 export function учестьЛимитБиржи(текст: string): boolean {
   if (!/100410|109429|лимит частоты/i.test(текст)) return false;
   const сек = Number(текст.match(/пауза\s+(\d+)/i)?.[1] ?? 45);

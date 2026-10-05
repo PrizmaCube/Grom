@@ -847,12 +847,14 @@ button { font: inherit; }
 }
 .ликв-полоса span.ликв-подпись-низ { top: 14px; }
 .терминал-закрыть { min-width: 28px; padding: 0 8px; }
+/* Одна строка фиксированной высоты: длинный вердикт обрезается (полный — в подсказке), шапка не растёт. */
 .терминал-статус {
-  min-height: 18px;
+  height: 18px;
   padding: 0 2px;
   line-height: 18px;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .терминал-поле {
   display: flex;
@@ -902,14 +904,24 @@ button { font: inherit; }
   border-color: #166534;
   background: #0f2419;
 }
+/* Строка статуса всегда на месте и одной высоты: график не прыгает, когда приходит сообщение. */
 .терминал-ошибка {
+  flex: none;
+  height: 28px;
   margin-top: 6px;
-  padding: 6px 10px;
+  padding: 0 10px;
   border-radius: 8px;
-  background: rgba(244, 63, 94, 0.12);
-  color: #fb7185;
   font-size: 12px;
+  line-height: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: #0d131a;
+  color: #64748b;
+  transition: background 0.15s, color 0.15s;
 }
+.терминал-ошибка[data-тон="ошибка"] { background: rgba(244, 63, 94, 0.12); color: #fb7185; }
+.терминал-ошибка[data-тон="инфо"] { background: rgba(56, 189, 248, 0.1); color: #7dd3fc; }
 .терминал-тело {
   flex: 1;
   min-height: 0;
@@ -1193,20 +1205,16 @@ button { font: inherit; }
   .терминал[data-сенсор="true"] .тф { height: 26px; }
   .терминал[data-сенсор="true"] .терминал-поле input { width: 40px; font-size: 13px; }
   .терминал[data-сенсор="true"] .терминал-статус {
-    min-height: 0;
+    height: 14px;
     font-size: 10px;
     line-height: 14px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .терминал[data-сенсор="true"] .терминал-ошибка {
+    height: 22px;
     margin-top: 3px;
-    padding: 3px 8px;
+    padding: 0 8px;
     font-size: 11px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 22px;
   }
   .терминал[data-сенсор="true"] .терминал-тело {
     margin-top: 4px;
