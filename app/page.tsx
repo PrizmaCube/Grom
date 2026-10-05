@@ -70,6 +70,38 @@ type КаталогПункт = {
 };
 
 const КЛЮЧ_ИЗБРАННЫХ = "избранные-монеты";
+const КЛЮЧ_ПОЛНОГО = "терминал-полный";
+const СИМВОЛ_МОНЕТЫ = /^[A-Z0-9]{2,15}-USDT$/;
+
+function читатьПолный(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const изUrl = (new URLSearchParams(window.location.search).get("монета") ?? "").toUpperCase();
+    if (СИМВОЛ_МОНЕТЫ.test(изUrl)) return изUrl;
+    const изПамяти = (window.localStorage.getItem(КЛЮЧ_ПОЛНОГО) ?? "").toUpperCase();
+    if (СИМВОЛ_МОНЕТЫ.test(изПамяти)) return изПамяти;
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function писатьПолный(символ: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (символ) window.localStorage.setItem(КЛЮЧ_ПОЛНОГО, символ);
+    else window.localStorage.removeItem(КЛЮЧ_ПОЛНОГО);
+    const url = new URL(window.location.href);
+    if (символ) url.searchParams.set("монета", символ);
+    else url.searchParams.delete("монета");
+    const след = `${url.pathname}${url.search}${url.hash}`;
+    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== след) {
+      window.history.replaceState(window.history.state, "", след);
+    }
+  } catch {
+    /* ignore */
+  }
+}
 
 function читатьИзбранные(): string[] {
   try {
@@ -1398,6 +1430,7 @@ export default function Страница() {
   const [внеТопа, setВнеТопа] = useState<Монета | null>(null);
   const тфRef = useRef(тф);
   const полныйRef = useRef<string | null>(null);
+  const полныйПрочитан = useRef(false);
   const топRef = useRef<Монета[]>([]);
   const позицииRef = useRef<ПозицияТерминала[]>([]);
   const ордераRef = useRef<ОрдерТерминала[]>([]);
@@ -1420,7 +1453,16 @@ export default function Страница() {
   }, []);
 
   useEffect(() => {
+    const сохранён = читатьПолный();
+    if (сохранён) setПолный(сохранён);
+    else полныйПрочитан.current = true;
+  }, []);
+
+  useEffect(() => {
     полныйRef.current = полный;
+    if (полный) полныйПрочитан.current = true;
+    if (!полныйПрочитан.current) return;
+    писатьПолный(полный);
     if (!полный) setВнеТопа(null);
   }, [полный]);
 

@@ -576,8 +576,13 @@ export function паузаБиржиОсталось(): number {
 
 export function учестьЛимитБиржи(текст: string): boolean {
   if (!/100410|109429|лимит частоты/i.test(текст)) return false;
-  const сек = Number(текст.match(/пауза\s+(\d+)/i)?.[1] ?? 45);
-  паузаБиржиДо = Math.max(паузаБиржиДо, Date.now() + Math.min(Math.max(сек, 5), 300) * 1000);
+  const сейчас = Date.now();
+  const метка = Number(текст.match(/(\d{13})/)?.[1] ?? 0);
+  const секПаузы = Number(текст.match(/пауза\s+(\d+)/i)?.[1] ?? 0);
+  let до = сейчас + 45_000;
+  if (метка > сейчас && метка < сейчас + 15 * 60_000) до = метка;
+  else if (секПаузы > 0) до = сейчас + Math.min(Math.max(секПаузы, 5), 900) * 1000;
+  паузаБиржиДо = Math.max(паузаБиржиДо, до);
   return true;
 }
 

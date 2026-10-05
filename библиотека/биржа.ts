@@ -138,9 +138,9 @@ function отметитьЛимитЧастоты(сообщение: string) {
   const метка = сообщение.match(/(\d{13})/);
   const изСообщения = метка ? Number(метка[1]) : 0;
   const сейчас = Date.now();
-  // Доверяем метке только если она в ближайшие 10 минут, иначе пауза 45с.
+  // 109429 держит метод до 8 минут; метке верим, если она в ближайшие 15.
   const до =
-    изСообщения > сейчас && изСообщения < сейчас + 10 * 60_000 ? изСообщения + 400 : сейчас + 45_000;
+    изСообщения > сейчас && изСообщения < сейчас + 15 * 60_000 ? изСообщения + 400 : сейчас + 45_000;
   блокRestДо = Math.max(блокRestДо, до);
 }
 
@@ -260,13 +260,13 @@ export async function запросБиржи(
       if (json.listenKey) return json;
       if (typeof json.code === "number" && json.code !== 0) {
         const сообщение = String(json.msg ?? "ошибка");
-        if (json.code === 100410) {
+        if (json.code === 100410 || json.code === 109429) {
           отметитьЛимитЧастоты(сообщение);
-          if (попытка < 1 && !/positionHistory|allFillOrders|income/i.test(путь)) {
+          if (json.code === 100410 && попытка < 1 && !/positionHistory|allFillOrders|income/i.test(путь)) {
             await ждатьЛимитЧастоты(попытка);
             return запросБиржи(режим, метод, путь, параметры, запаснойРежим, попытка + 1);
           }
-          throw new Error(`BingX 100410: лимит частоты, пауза ${Math.ceil(Math.max(0, блокRestДо - Date.now()) / 1000)}с`);
+          throw new Error(`BingX ${json.code}: лимит частоты, пауза ${Math.ceil(Math.max(0, блокRestДо - Date.now()) / 1000)}с`);
         }
         throw new Error(`BingX ${json.code}: ${сообщение}`);
       }
@@ -276,14 +276,10 @@ export async function запросБиржи(
       return json.data ?? json;
     } catch (ошибка) {
       последняяОшибка = ошибка;
-      if (!сетьИлиТаймаут(ошибка) && база !== базы[базы.length - 1]) {
-        const этоПоследняяБазаРежима = база === БАЗЫ[режим].rest[БАЗЫ[режим].rest.length - 1];
-        if (!этоПоследняяБазаРежима) continue;
-        if (!запаснойРежим) throw ошибка;
-        console.warn(`[биржа] основная среда недоступна, пробую запасной режим`);
-        continue;
-      }
-      if (!сетьИлиТаймаут(ошибка) || база === базы[базы.length - 1]) throw ошибка;
+      const текст = ошибка instanceof Error ? ошибка.message : "";
+      // Код BingX (109400 и др.) — это отказ API, не сеть: второй хост считает ту же ошибку и через 20 штук даёт 109429.
+      if (/BingX \d+/.test(текст) || !сетьИлиТаймаут(ошибка)) throw ошибка;
+      if (база === базы[базы.length - 1]) throw ошибка;
     }
   }
   throw последняяОшибка instanceof Error ? последняяОшибка : new Error("Нет ответа биржи");
@@ -965,6 +961,18 @@ function условныйТип(тип: string): boolean {
 }
 
 const ЧАСТО_ОДИН_ОРДЕР = /109201|once within 1 second|same order/i;
+const последняяПерестановка = new Map<string, number>();
+
+async function подождатьТотЖеОрдер(режим: Режим, id: string) {
+  const ключ = `${режим}:${id}`;
+  const ждать = (последняяПерестановка.get(ключ) ?? 0) + 1100 - Date.now();
+  if (ждать > 0) await new Promise((r) => setTimeout(r, Math.min(ждать, 1100)));
+}
+
+function отметитьПерестановку(режим: Режим, ...ids: string[]) {
+  const t = Date.now();
+  for (const id of ids) if (id) последняяПерестановка.set(`${режим}:${id}`, t);
+}
 
 async function сПовтором<T>(запрос: () => Promise<T>): Promise<T> {
   try {
@@ -978,69 +986,66 @@ async function сПовтором<T>(запрос: () => Promise<T>): Promise<T>
 
 /**
  * Перестановка ордера. Возвращает id нового ордера.
- * TP/SL: сначала ставим новый, потом снимаем старый — позиция ни на миг не остаётся без защиты.
- * LIMIT: атомарный cancelReplace (STOP_ON_FAILURE); исполненную лимитку не дублируем.
+ * LIMIT и TP/SL: атомарный cancelReplace (STOP_ON_FAILURE) — как на бирже, один запрос.
  * TRIGGER_*: снять, и только если снялся — поставить новый (иначе двойной вход).
  */
 export async function переставитьОрдер(режим: Режим, параметры: Record<string, unknown>): Promise<{ id: string; старый: string }> {
   const символ = String(параметры.symbol ?? "");
   const id = String(параметры.cancelOrderId ?? параметры.orderId ?? "");
-  const тип = String(параметры.type ?? "LIMIT");
+  const тип = String(параметры.type ?? "LIMIT").toUpperCase();
   const лимит = тип === "LIMIT";
   const одностор = !параметры.positionSide || параметры.positionSide === "BOTH";
+  const qty = Number(параметры.quantity);
+  if (!(qty > 0)) throw new Error("нет количества для перестановки");
   const новый: Record<string, unknown> = {
     symbol: символ,
     side: параметры.side,
-    positionSide: параметры.positionSide,
+    positionSide: параметры.positionSide || "BOTH",
     type: тип,
-    quantity: параметры.quantity,
+    quantity: qty,
     workingType: лимит ? undefined : (параметры.workingType ?? "CONTRACT_PRICE"),
   };
   if (лимит) {
-    новый.price = параметры.price;
+    const price = Number(параметры.price);
+    if (!(price > 0)) throw new Error("нет цены для перестановки");
+    новый.price = price;
     новый.timeInForce = параметры.timeInForce ?? "GTC";
     if (параметры.takeProfit) новый.takeProfit = параметры.takeProfit;
     if (параметры.stopLoss) новый.stopLoss = параметры.stopLoss;
   } else {
-    новый.stopPrice = параметры.stopPrice ?? параметры.price;
+    const stopPrice = Number(параметры.stopPrice ?? параметры.price);
+    if (!(stopPrice > 0)) throw new Error("нет цены стопа для перестановки");
+    новый.stopPrice = stopPrice;
   }
 
-  if (условныйТип(тип)) {
-    // В одностороннем режиме стоп без reduceOnly мог бы открыть встречную позицию.
-    if (одностор) новый.reduceOnly = "true";
-    const ордер = await сПовтором(() => выставитьОрдер(режим, новый));
-    const новыйId = "id" in ордер ? String(ордер.id ?? "") : "";
-    try {
-      await отменитьОрдер(режим, символ, id);
-    } catch (ошибка) {
-      // Старый остался — лишний стоп снимет чистка дублей; позиция при этом защищена.
-      console.warn(`[биржа] старый ${тип} ${символ} не снят:`, ошибка instanceof Error ? ошибка.message : ошибка);
-    }
-    return { id: новыйId, старый: id };
-  }
+  await подождатьТотЖеОрдер(режим, id);
 
-  if (лимит) {
+  if (условныйТип(тип) || лимит) {
+    if (условныйТип(тип) && одностор) новый.reduceOnly = "true";
     let данные: Record<string, unknown>;
     try {
       данные = (await сПовтором(() => заменитьОрдер(режим, { ...новый, cancelOrderId: id }))) as Record<string, unknown>;
     } catch (ошибка) {
       if (ОРДЕРА_УЖЕ_НЕТ.test(ошибка instanceof Error ? ошибка.message : "")) {
-        throw new Error("лимитка уже исполнена или снята — не переставляем");
+        throw new Error("ордер уже исполнен или снят — не переставляем");
       }
       throw ошибка;
     }
-    if (/FAIL/i.test(String(данные.cancelResult ?? ""))) throw new Error("лимитка уже исполнена или снята — не переставляем");
+    if (/FAIL/i.test(String(данные.cancelResult ?? ""))) throw new Error("ордер уже исполнен или снят — не переставляем");
     const новыйId = какИд(данные.newOrderId ?? данные.orderID ?? данные.orderId);
     if (/FAIL/i.test(String(данные.newOrderResult ?? "")) || !новыйId) {
-      throw new Error("старая лимитка снята, новую биржа не приняла — поставьте заново");
+      throw new Error("старый ордер снят, новый биржа не приняла — поставьте заново");
     }
+    отметитьПерестановку(режим, id, новыйId);
     return { id: новыйId, старый: id };
   }
 
   const снятие = await отменитьОрдер(режим, символ, id);
   if (снятие.уже) throw new Error("ордер уже сработал или снят — не переставляем");
   const ордер = await сПовтором(() => выставитьОрдер(режим, новый));
-  return { id: "id" in ордер ? String(ордер.id ?? "") : "", старый: id };
+  const новыйId = "id" in ордер ? String(ордер.id ?? "") : "";
+  отметитьПерестановку(режим, id, новыйId);
+  return { id: новыйId, старый: id };
 }
 
 export async function поставитьПлечо(режим: Режим, символ: string, плечо: number, сторона: string) {
