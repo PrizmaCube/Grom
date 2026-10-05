@@ -522,7 +522,7 @@ export async function получитьПлотностиСтакана(
 
     const данные = (await запросПубличный(
       "/openApi/swap/v2/quote/depth",
-      { symbol: символБиржи, limit: 500 },
+      { symbol: символБиржи, limit: 50 },
       режим
     )) as Record<string, unknown>;
     const выбранные = плотностиИзГлубины(данные.bids ?? данные.Bids, данные.asks ?? данные.Asks, лимит);
