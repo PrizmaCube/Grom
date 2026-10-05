@@ -18,6 +18,7 @@ import {
 } from "./автовход";
 import { ПЛОТНОСТЕЙ_НА_ГРАФИКЕ, плотностиУЛинии } from "@/библиотека/стакан";
 import { ЛинейкаГрафика } from "./линейка";
+import { РисованиеУровня } from "./уровень-руками";
 import { круглаяЦена } from "@/библиотека/круглые";
 import { СтаканТерминала, type ЛинияСтакана, type РаскладкаСтакана } from "./стакан-терминала";
 
@@ -429,6 +430,8 @@ export function Терминал({
   const [автоСтатус, setАвтоСтатус] = useState("");
   const [раскладка, setРаскладка] = useState<РаскладкаСтакана>("справа");
   const [линейка, setЛинейка] = useState(false);
+  const [рисунок, setРисунок] = useState(false);
+  const уровниПерерисовать = useRef<(() => void) | null>(null);
   /** Телефон: сбоку стакану места нет — показываем снизу. */
   const [узкий, setУзкий] = useState(false);
   useEffect(() => {
@@ -1605,6 +1608,7 @@ export function Терминал({
 
       let меткаУровней: UTC | null = null;
       const нарисоватьУровни = () => {
+        уровниПерерисовать.current = нарисоватьУровни;
         if (!жив) return;
         const данные = свечи.data() as БарУровня[];
         const бары = данные.length ? данные : рядСвечей;
@@ -2339,15 +2343,39 @@ export function Терминал({
               секундБара={СЕКУНД_ТФ[таймфрейм] ?? 60}
               onГотово={() => setЛинейка(false)}
             />
+            <РисованиеУровня
+              символ={монета.символ}
+              холст={холст}
+              chartRef={chartRef}
+              серияRef={свечиRef as unknown as RefObject<import("lightweight-charts").ISeriesApi<import("lightweight-charts").SeriesType> | null>}
+              активна={рисунок}
+              onГотово={() => setРисунок(false)}
+              onНарисован={() => уровниПерерисовать.current?.()}
+            />
             <div className="терминал-инструменты">
               <button
                 type="button"
                 className="терминал-инструмент"
                 data-on={линейка ? "true" : "false"}
                 title="Линейка: протяни по графику — % изменения, бары, время. Также Alt+перетаскивание. Esc — убрать."
-                onClick={() => setЛинейка((л) => !л)}
+                onClick={() => {
+                  setРисунок(false);
+                  setЛинейка((л) => !л);
+                }}
               >
                 📏
+              </button>
+              <button
+                type="button"
+                className="терминал-инструмент"
+                data-on={рисунок ? "true" : "false"}
+                title="Уровень: протяни от первой вершины ко второй. Линия дойдёт до текущей свечи. Esc — стереть ручной уровень."
+                onClick={() => {
+                  setЛинейка(false);
+                  setРисунок((р) => !р);
+                }}
+              >
+                ∕
               </button>
               <select
                 className="терминал-инструмент"
