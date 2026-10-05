@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as PointerEventReact, type RefObject } from "react";
 import { защитаДляПозиции, type КартинаПробоя, type ПланВхода } from "./картина";
 import { НАКЛОНОВ_НА_ГРАФИКЕ, ОКНО_МОЗГА, думать, мозгВедёт, подключитьМозг } from "./мозг";
-import { ПРОБИТЫЕ_ГОРИЗОНТ_ATR, найтиЛокальныеУровни } from "./уровни";
+import { выбратьРабочийУровень } from "./рабочий-уровень";
 import {
   выполнитьАвтовход,
   дописатьЗащиту,
@@ -15,7 +15,7 @@ import {
   АВТО_ПЛЕЧО,
   АВТО_МАКС_ПОЗИЦИЙ,
 } from "./автовход";
-import { найтиНаклонныеУровни, точкиНаклона } from "@/библиотека/наклоны";
+import { точкиНаклона } from "@/библиотека/наклоны";
 import { ПЛОТНОСТЕЙ_НА_ГРАФИКЕ, топПлотностейДляГрафика } from "@/библиотека/стакан";
 import { ЛинейкаГрафика } from "./линейка";
 import { круглаяЦена } from "@/библиотека/круглые";
@@ -29,12 +29,12 @@ const РАСКЛАДКИ: { значение: РаскладкаСтакана; 
   { значение: "скрыт", подпись: "без стакана" },
 ];
 const КЛЮЧ_РАСКЛАДКИ = "терминал-стакан";
-const СЕКУНД_ТФ: Record<string, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600 };
+const СЕКУНД_ТФ: Record<string, number> = { "1m": 60, "5m": 300, "15m": 900 };
 
 /** Автовход Digash — общая логика в ./автовход.ts */
 
 type Режим = "demo" | "live";
-type Таймфрейм = "1m" | "5m" | "15m" | "1h";
+type Таймфрейм = "1m" | "5m" | "15m";
 type СерияСвечей = import("lightweight-charts").ISeriesApi<"Candlestick">;
 type СерияОбъёма = import("lightweight-charts").ISeriesApi<"Histogram">;
 type ЛинияЦены = import("lightweight-charts").IPriceLine;
@@ -104,9 +104,9 @@ type Спека = {
   минUsdt: number;
 };
 
-const ТАЙМФРЕЙМЫ: Таймфрейм[] = ["1m", "5m", "15m", "1h"];
+const ТАЙМФРЕЙМЫ: Таймфрейм[] = ["1m", "5m", "15m"];
 const СМЕЩЕНИЕ_ЕКБ = 5 * 60 * 60 * 1000;
-const ШАГ_МС: Record<Таймфрейм, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
+const ШАГ_МС: Record<Таймфрейм, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000 };
 const ОТСТУП_СПРАВА = 18;
 const ПОРОГ_PX = 28;
 type ШагКликов = "вход" | "tp" | "sl";
@@ -1611,9 +1611,11 @@ export function Терминал({
         const конец = бары[бары.length - 1]?.time;
         меткаУровней = конец ?? null;
         const окно = бары.slice(-ОКНО_МОЗГА);
-        const уровни = найтиЛокальныеУровни(окно, 4, ПРОБИТЫЕ_ГОРИЗОНТ_ATR, `${монета.символ}:${таймфрейм}`);
+        const рабочий = выбратьРабочийУровень(окно, `${монета.символ}:${таймфрейм}`);
+        const уровни = рабочий.горизонты;
+        const наклоны = рабочий.наклоны;
         const дляСтакана: ЛинияСтакана[] = [];
-        for (const у of уровни.slice(0, серииУровней.length)) {
+        for (const у of уровни) {
           if (!конец || Number(у.time) >= Number(конец)) continue;
           дляСтакана.push({
             цена: у.price,
@@ -1628,16 +1630,12 @@ export function Терминал({
             серия.setData([]);
             continue;
           }
-          серия.applyOptions({ color: у.kind === "high" ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)" });
+          серия.applyOptions({ color: у.kind === "high" ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)", lineWidth: 2 });
           серия.setData([
             { time: у.time, value: у.price },
             { time: конец, value: у.price },
           ]);
         }
-        const наклоны = найтиНаклонныеУровни(
-          окно.map((б) => ({ time: Number(б.time), high: б.high, low: б.low, close: б.close })),
-          НАКЛОНОВ_НА_ГРАФИКЕ
-        );
         for (let i = 0; i < НАКЛОНОВ_НА_ГРАФИКЕ; i += 1) {
           const н = наклоны[i];
           const серия = серииНаклонов[i];
