@@ -1031,11 +1031,20 @@ export async function переставитьОрдер(режим: Режим, �
       }
       throw ошибка;
     }
-    if (/FAIL/i.test(String(данные.cancelResult ?? ""))) throw new Error("ордер уже исполнен или снят — не переставляем");
-    const новыйId = какИд(данные.newOrderId ?? данные.orderID ?? данные.orderId);
-    if (/FAIL/i.test(String(данные.newOrderResult ?? "")) || !новыйId) {
-      throw new Error("старый ордер снят, новый биржа не приняла — поставьте заново");
+    // Реальный ответ BingX: { cancelResult, replaceResult, newOrderResponse: { orderId } };
+    // в старой документации — newOrderResult / newOrderId. Читаем оба вида.
+    const неУдалось = (значение: unknown) => /FAIL|^false$/i.test(String(значение ?? "").trim());
+    if (неУдалось(данные.cancelResult)) {
+      throw new Error(`ордер уже исполнен или снят — не переставляем${данные.cancelMsg ? `: ${String(данные.cancelMsg)}` : ""}`);
     }
+    const ответНового = (данные.newOrderResponse ?? данные.newOrder ?? {}) as Record<string, unknown>;
+    if (неУдалось(данные.replaceResult ?? данные.newOrderResult)) {
+      const причина = String(данные.replaceMsg ?? данные.newOrderMsg ?? "");
+      throw new Error(`старый ордер снят, новый биржа не приняла${причина ? `: ${причина}` : ""} — поставьте заново`);
+    }
+    const новыйId = какИд(
+      ответНового.orderId ?? ответНового.orderID ?? данные.newOrderId ?? данные.newOrderID ?? данные.orderId ?? данные.orderID
+    );
     отметитьПерестановку(режим, id, новыйId);
     return { id: новыйId, старый: id };
   }
