@@ -389,13 +389,6 @@ function живойСтатус(статус: string): boolean {
   return с === "NEW" || с === "PARTIALLY_FILLED" || с === "PENDING" || с === "LIVE" || с === "" || с === "UNTRIGGERED" || с === "NOT_TRIGGERED";
 }
 
-/** На сколько пикселей от линии плотности клик считается «по плотности». */
-const ДОПУСК_ПЛОТНОСТИ_PX = 16;
-/** Лимитка встаёт на пару шагов перед стеной — исполнимся раньше неё. */
-const ТИКОВ_ПЕРЕД_ПЛОТНОСТЬЮ = 2;
-/** Стоп сразу за стеной: съели плотность — выходим. */
-const ТИКОВ_ЗА_ПЛОТНОСТЬЮ = 3;
-
 function кШагу(значение: number, шаг: number, как: (x: number) => number): number {
   if (!(шаг > 0) || !Number.isFinite(значение)) return значение;
   const n = как(значение / шаг + (как === Math.floor ? 1e-9 : как === Math.ceil ? -1e-9 : 0));
@@ -2825,29 +2818,6 @@ export function Терминал({
         if (меткаКурсораRef.current === метка) меткаКурсораRef.current = null;
       };
 
-      /** Клик рядом с плотностью: вход — перед стеной, SL — сразу за ней, TP — перед встречной. */
-      const кПлотности = (цена: number, y: number, роль: "вход" | "tp" | "sl"): number => {
-        const соседняя = ценаПоY(y + ДОПУСК_ПЛОТНОСТИ_PX);
-        const допуск = соседняя == null ? 0 : Math.abs(соседняя - цена);
-        if (!(допуск > 0)) return цена;
-        let ближняя: number | null = null;
-        for (const п of плотностиRef.current ?? []) {
-          const д = Math.abs(п.цена - цена);
-          if (д <= допуск && (ближняя == null || д < Math.abs(ближняя - цена))) ближняя = п.цена;
-        }
-        if (ближняя == null) return цена;
-        const шаг = спекаRef.current.шагЦены || точностьЦены(монета.цена).minMove;
-        const п0 = позицииRef.current[0];
-        const лонг = п0 ? п0.колво > 0 && !/SHORT/i.test(п0.сторона) : входRef.current === "LONG";
-        const сдвиг =
-          роль === "вход"
-            ? (лонг ? 1 : -1) * шаг * ТИКОВ_ПЕРЕД_ПЛОТНОСТЬЮ
-            : роль === "sl"
-              ? (лонг ? -1 : 1) * шаг * ТИКОВ_ЗА_ПЛОТНОСТЬЮ
-              : (лонг ? -1 : 1) * шаг * ТИКОВ_ПЕРЕД_ПЛОТНОСТЬЮ;
-        return округлить(ближняя + сдвиг, шаг);
-      };
-
       chart.subscribeCrosshairMove((param) => {
         if (!param.point || param.point.y < 0) курсорСтакана.current = null;
         else {
@@ -2860,24 +2830,25 @@ export function Терминал({
       chart.subscribeClick((param) => {
         if (пропускКлика.current || тянемRef.current) return;
         if (!param.point) return;
-        const y = param.point.y;
-        const цена = ценаПоY(y);
-        if (цена == null) return;
+        // Ровно та цена, что под курсором, только к шагу цены биржи — без прилипания к плотностям.
+        const сырая = свечи.coordinateToPrice(param.point.y);
+        if (сырая == null || !(Number(сырая) > 0)) return;
+        const цена = округлить(Number(сырая), спекаRef.current.шагЦены || точностьЦены(монета.цена).minMove);
         const ev = param.sourceEvent;
         if (ev?.shiftKey) {
-          void выставитьЗащитуRef.current("sl", кПлотности(цена, y, "sl"));
+          void выставитьЗащитуRef.current("sl", цена);
           return;
         }
         if (ev?.ctrlKey || ev?.metaKey) {
-          void выставитьЗащитуRef.current("tp", кПлотности(цена, y, "tp"));
+          void выставитьЗащитуRef.current("tp", цена);
           return;
         }
         const шаг = шагКликовRef.current;
-        if (шаг === "tp" || шаг === "sl") void выставитьЗащитуRef.current(шаг, кПлотности(цена, y, шаг));
+        if (шаг === "tp" || шаг === "sl") void выставитьЗащитуRef.current(шаг, цена);
         else {
           const нужно = неХватаетRef.current();
-          if (нужно) void выставитьЗащитуRef.current(нужно, кПлотности(цена, y, нужно));
-          else void выставитьЛимитRef.current(кПлотности(цена, y, "вход"));
+          if (нужно) void выставитьЗащитуRef.current(нужно, цена);
+          else void выставитьЛимитRef.current(цена);
         }
       });
     })();
