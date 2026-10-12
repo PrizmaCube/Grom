@@ -47,6 +47,9 @@ function логПаузы(текст: string) {
   console.warn(`[апи/торг] ${текст}`);
 }
 
+const пауза = (мс: number) => new Promise((r) => setTimeout(r, мс));
+const ПОЗИЦИИ_ЕЩЁ_НЕТ = /10120|No position to close/i;
+
 function защитаКЛимитке(тело: Record<string, unknown>) {
   const sl = Number(тело.sl);
   const tp = Number(тело.tp);
@@ -149,14 +152,27 @@ async function исполнить(режим: Режим, действие: stri
     const хедж = тело.позиция === "LONG" || тело.позиция === "SHORT";
     if (хедж) return ок({ ордер: await выставитьОрдер(режим, общие) });
     // Односторонний режим: reduceOnly с количеством; closePosition только без quantity.
+    // 10120 — позиция ещё не зарегистрирована после исполнения лимитки, ждём и повторяем.
+    const сReduce = { ...общие, reduceOnly: "true" };
     try {
-      return ок({ ордер: await выставитьОрдер(режим, { ...общие, reduceOnly: "true" }) });
+      return ок({ ордер: await выставитьОрдер(режим, сReduce) });
     } catch (ошибка) {
       const текст = ошибка instanceof Error ? ошибка.message : "";
+      if (ПОЗИЦИИ_ЕЩЁ_НЕТ.test(текст)) {
+        await пауза(400);
+        return ок({ ордер: await выставитьОрдер(режим, сReduce) });
+      }
       if (!/109400|reduceOnly|reduce only/i.test(текст)) throw ошибка;
       const { quantity: _без, ...безКолва } = общие;
       void _без;
-      return ок({ ордер: await выставитьОрдер(режим, { ...безКолва, closePosition: "true" }) });
+      try {
+        return ок({ ордер: await выставитьОрдер(режим, { ...безКолва, closePosition: "true" }) });
+      } catch (ошибка2) {
+        const текст2 = ошибка2 instanceof Error ? ошибка2.message : "";
+        if (!ПОЗИЦИИ_ЕЩЁ_НЕТ.test(текст2)) throw ошибка2;
+        await пауза(400);
+        return ок({ ордер: await выставитьОрдер(режим, сReduce) });
+      }
     }
   }
   if (действие === "замена") {
@@ -219,8 +235,19 @@ async function исполнить(режим: Режим, действие: stri
   if (действие === "закрыть") {
     const хедж = тело.позиция === "LONG" || тело.позиция === "SHORT";
     const база = { symbol: символ, side: тело.сторона, positionSide: тело.позиция, type: "MARKET", quantity: тело.колво };
-    await выставитьОрдер(режим, хедж ? база : { ...база, reduceOnly: "true" });
-    return ок();
+    const ордер = хедж ? база : { ...база, reduceOnly: "true" };
+    let последняя = "";
+    for (let i = 0; i < 4; i += 1) {
+      try {
+        await выставитьОрдер(режим, ордер);
+        return ок();
+      } catch (ошибка) {
+        последняя = ошибка instanceof Error ? ошибка.message : String(ошибка);
+        if (!ПОЗИЦИИ_ЕЩЁ_НЕТ.test(последняя) || i === 3) throw ошибка;
+        await пауза(300 * (i + 1));
+      }
+    }
+    throw new Error(последняя);
   }
   if (действие === "плечо") {
     await поставитьПлечо(режим, символ, Number(тело.плечо), String(тело.сторона ?? "BOTH"));

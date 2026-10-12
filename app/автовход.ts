@@ -3,6 +3,7 @@
  * Маржа 20% баланса, плечо 10.
  * Пробой — MARKET, затем SL/TP. Отскок — лимитка вплотную к стене с прикреплёнными SL/TP,
  * снимается, если рынок развернулся без исполнения.
+ * По умолчанию выключен (ручной режим); включается кнопкой «авто» и помнится в localStorage.
  */
 import { ПОРОГ_ВХОДА, type ПланВхода } from "./картина";
 import { отметитьВход } from "./винрейт";
@@ -178,7 +179,10 @@ function пропуск(символ: string, причина: string, входPc
 
 let глобальныйШлём = false;
 let последнееВремя = 0;
-let вкл = true;
+/** По умолчанию — ручной режим. Включённый трейдером автовход переживает перезагрузку. */
+const КЛЮЧ_АВТОВХОДА = "digash-автовход";
+const СОБЫТИЕ_АВТОВХОДА = "digash-автовход";
+let вкл = typeof window !== "undefined" && window.localStorage.getItem(КЛЮЧ_АВТОВХОДА) === "1";
 /** Сколько авто-входов зарезервировано/открыто (защита от гонки карточек сетки). */
 let автоСлоты = 0;
 
@@ -187,15 +191,36 @@ export function автовходВключён(): boolean {
 }
 
 export function задатьАвтовход(значение: boolean) {
+  const было = вкл;
   вкл = значение;
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem(КЛЮЧ_АВТОВХОДА, значение ? "1" : "0");
+    if (было !== значение) window.dispatchEvent(new CustomEvent(СОБЫТИЕ_АВТОВХОДА, { detail: значение }));
+  }
   if (!значение) {
     for (const л of [...автоЛимитки.values()]) void снятьЛимитку(л, "движок выключен");
   }
 }
 
-/** По умолчанию автовход включён. Кнопка «ручн» гасит его до перезагрузки страницы. */
 export function загрузитьАвтовход(): boolean {
   return вкл;
+}
+
+/** Кнопка в шапке и в терминале показывают один и тот же режим. */
+export function подписатьсяНаАвтовход(слушатель: (вкл: boolean) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const наСобытие = (e: Event) => слушатель(Boolean((e as CustomEvent<boolean>).detail));
+  const наХранилище = (e: StorageEvent) => {
+    if (e.key !== КЛЮЧ_АВТОВХОДА) return;
+    вкл = e.newValue === "1";
+    слушатель(вкл);
+  };
+  window.addEventListener(СОБЫТИЕ_АВТОВХОДА, наСобытие);
+  window.addEventListener("storage", наХранилище);
+  return () => {
+    window.removeEventListener(СОБЫТИЕ_АВТОВХОДА, наСобытие);
+    window.removeEventListener("storage", наХранилище);
+  };
 }
 
 /** Синхронизация слотов с реальным счётом (когда позиции закрыли). */
