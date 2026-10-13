@@ -18,6 +18,12 @@ export function ценаЗащиты(значение: unknown): number {
   return 0;
 }
 
+/** Ордер только закрывает позицию (reduceOnly / closePosition): лимитка-тейк, а не вход. */
+export function закрывающийИзСырого(сырой: Record<string, unknown>): boolean {
+  const да = (значение: unknown) => значение === true || String(значение ?? "").toLowerCase() === "true";
+  return да(сырой.reduceOnly) || да(сырой.closePosition) || да(сырой.ro) || да(сырой.R);
+}
+
 /** TP и SL, прикреплённые к лимитке. Отдельных ордеров на бирже при этом нет. */
 export function защитаИзСырого(сырой: Record<string, unknown>): { tp: number; sl: number } {
   return {

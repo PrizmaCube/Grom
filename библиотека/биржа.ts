@@ -2,7 +2,7 @@ import crypto from "crypto";
 import fs from "fs";
 import net from "net";
 import path from "path";
-import { защитаИзСырого } from "./защита";
+import { закрывающийИзСырого, защитаИзСырого } from "./защита";
 import { плотностиИзГлубины, type ПлотностьСтакана } from "./стакан";
 
 export type { ПлотностьСтакана };
@@ -618,6 +618,8 @@ export type ОрдерБиржи = {
   sl: number;
   колво: number;
   статус: string;
+  /** reduceOnly / closePosition — ордер закрывает позицию (лимитка-тейк), а не открывает. */
+  закрытие?: boolean;
 };
 
 export type ПозицияБиржи = {
@@ -674,6 +676,7 @@ function разобратьОрдер(сырой: Record<string, unknown>): Ор
     ...защитаИзСырого(сырой),
     колво: число(сырой.origQty ?? сырой.q ?? сырой.quantity),
     статус: String(сырой.status ?? сырой.X ?? "NEW"),
+    ...(закрывающийИзСырого(сырой) ? { закрытие: true } : {}),
   };
 }
 
@@ -1010,6 +1013,8 @@ export async function переставитьОрдер(режим: Режим, �
     if (!(price > 0)) throw new Error("нет цены для перестановки");
     новый.price = price;
     новый.timeInForce = параметры.timeInForce ?? "GTC";
+    // Лимитка-тейк в одностороннем режиме: без reduceOnly после перестановки она стала бы входом в обратную сторону.
+    if (параметры.reduceOnly && одностор) новый.reduceOnly = "true";
     if (параметры.takeProfit) новый.takeProfit = параметры.takeProfit;
     if (параметры.stopLoss) новый.stopLoss = параметры.stopLoss;
   } else {

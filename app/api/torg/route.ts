@@ -55,8 +55,35 @@ function защитаКЛимитке(тело: Record<string, unknown>) {
   const tp = Number(тело.tp);
   return {
     ...(sl > 0 ? { stopLoss: { type: "STOP_MARKET", stopPrice: sl, workingType: "CONTRACT_PRICE" } } : {}),
-    ...(tp > 0 ? { takeProfit: { type: "TAKE_PROFIT_MARKET", stopPrice: tp, workingType: "CONTRACT_PRICE" } } : {}),
+    // Тейк лимитной ценой: при касании выставится лимитка ровно по TP — без проскальзывания рынка.
+    ...(tp > 0 ? { takeProfit: { type: "TAKE_PROFIT", stopPrice: tp, price: tp, workingType: "CONTRACT_PRICE" } } : {}),
   };
+}
+
+/** TP — обычная лимитка в стакане на закрытие (maker, без проскальзывания), как в Tiger Trade. */
+async function лимиткаТейк(режим: Режим, символ: string, тело: Record<string, unknown>) {
+  const price = Number(тело.цена);
+  const quantity = Number(тело.колво);
+  const хедж = тело.позиция === "LONG" || тело.позиция === "SHORT";
+  const ордер = {
+    symbol: символ,
+    side: тело.сторона,
+    positionSide: тело.позиция,
+    type: "LIMIT",
+    price,
+    quantity,
+    timeInForce: "GTC",
+    // В хедже закрытие задаёт positionSide; reduceOnly там биржа не принимает.
+    ...(хедж ? {} : { reduceOnly: "true" }),
+  };
+  try {
+    return await выставитьОрдер(режим, ордер);
+  } catch (ошибка) {
+    // Лимитку закрытия только что исполнившейся позиции биржа ещё не видит — ждём и повторяем.
+    if (!ПОЗИЦИИ_ЕЩЁ_НЕТ.test(ошибка instanceof Error ? ошибка.message : "")) throw ошибка;
+    await пауза(500);
+    return выставитьОрдер(режим, ордер);
+  }
 }
 
 export const dynamic = "force-dynamic";
@@ -94,7 +121,7 @@ export async function GET(запрос: NextRequest) {
 
 async function исполнить(режим: Режим, действие: string, символ: string, тело: Record<string, unknown>): Promise<Ответ> {
   if (действие === "лимит") {
-    const данные = await выставитьОрдер(режим, {
+    const база = {
       symbol: символ,
       side: тело.сторона,
       positionSide: тело.позиция,
@@ -102,22 +129,31 @@ async function исполнить(режим: Режим, действие: stri
       price: тело.цена,
       quantity: тело.колво,
       timeInForce: "GTC",
-      ...защитаКЛимитке(тело),
-    });
-    return ок({ ордер: данные });
+    };
+    const защита = защитаКЛимитке(тело);
+    try {
+      return ок({ ордер: await выставитьОрдер(режим, { ...база, ...защита }) });
+    } catch (ошибка) {
+      const текст = ошибка instanceof Error ? ошибка.message : "";
+      if (!Object.keys(защита).length || !/101400|Price must be/i.test(текст)) throw ошибка;
+      console.warn(`[апи/торг] лимит ${символ}: ${текст} — лимитка без прикреплённых TP/SL`);
+      return ок({ ордер: await выставитьОрдер(режим, база), безЗащиты: true });
+    }
   }
   if (действие === "рынок") {
     const quantity = Number(тело.колво);
     if (!(quantity > 0)) return отказ("Нужно количество для рыночного входа");
-    const данные = await выставитьОрдер(режим, {
-      symbol: символ,
-      side: тело.сторона,
-      positionSide: тело.позиция,
-      type: "MARKET",
-      quantity,
-      ...защитаКЛимитке(тело),
-    });
-    return ок({ ордер: данные });
+    const база = { symbol: символ, side: тело.сторона, positionSide: тело.позиция, type: "MARKET", quantity };
+    const защита = защитаКЛимитке(тело);
+    try {
+      return ок({ ордер: await выставитьОрдер(режим, { ...база, ...защита }) });
+    } catch (ошибка) {
+      // 101400: TP/SL уже по ту сторону цены площадки (VST ≠ реальный рынок) — входим без них, их поставит терминал.
+      const текст = ошибка instanceof Error ? ошибка.message : "";
+      if (!Object.keys(защита).length || !/101400|Price must be/i.test(текст)) throw ошибка;
+      console.warn(`[апи/торг] рынок ${символ}: ${текст} — вход без прикреплённых TP/SL`);
+      return ок({ ордер: await выставитьОрдер(режим, база), безЗащиты: true });
+    }
   }
   if (действие === "стоп") {
     const stopPrice = Number(тело.цена);
@@ -140,11 +176,15 @@ async function исполнить(режим: Режим, действие: stri
     const quantity = Number(тело.колво);
     if (!(stopPrice > 0)) return отказ("Нужна цена TP/SL");
     if (!(quantity > 0)) return отказ("Нужно количество позиции для TP/SL");
+    if (действие === "tp") {
+      const ордер = await лимиткаТейк(режим, символ, тело);
+      return ок({ ордер: { ...ордер, закрытие: true } });
+    }
     const общие = {
       symbol: символ,
       side: тело.сторона,
       positionSide: тело.позиция,
-      type: действие === "tp" ? "TAKE_PROFIT_MARKET" : "STOP_MARKET",
+      type: "STOP_MARKET",
       stopPrice,
       quantity,
       workingType: "CONTRACT_PRICE",
@@ -189,6 +229,7 @@ async function исполнить(режим: Режим, действие: stri
       stopPrice: лимит ? undefined : тело.цена,
       timeInForce: лимит ? "GTC" : undefined,
       workingType: "CONTRACT_PRICE",
+      reduceOnly: тело.закрытие ? "true" : undefined,
       ...защитаКЛимитке(тело),
     });
     return ок({ данные, ордер: данные });
@@ -217,6 +258,7 @@ async function исполнить(режим: Режим, действие: stri
         stopPrice: лимит ? undefined : тело.цена,
         timeInForce: лимит ? "GTC" : undefined,
         workingType: "CONTRACT_PRICE",
+        reduceOnly: тело.закрытие ? "true" : undefined,
         ...защитаКЛимитке(тело),
       });
       return ок({ ордер: данные });

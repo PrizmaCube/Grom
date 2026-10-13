@@ -451,7 +451,7 @@ export function запомнитьРучнуюЛимитку(id: string, цен�
   сохранитьРучные();
 }
 
-export type ОрдерНаблюдения = { id: string; символ: string; тип: string; сторона: string; позиция: string; цена: number };
+export type ОрдерНаблюдения = { id: string; символ: string; тип: string; сторона: string; позиция: string; цена: number; закрытие?: boolean };
 
 /**
  * Ручные лимитки на вход: развернулись у ордера без исполнения, рынок ушёл от него
@@ -468,7 +468,7 @@ export async function следитьЗаРучнымиЛимитками(
   const авто = new Set([...автоЛимитки.values()].map((л) => л.id));
   const сейчас = Date.now();
   for (const о of ордера) {
-    if (!/^LIMIT$/i.test(о.тип) || авто.has(о.id) || !(о.цена > 0)) continue;
+    if (!/^LIMIT$/i.test(о.тип) || о.закрытие || авто.has(о.id) || !(о.цена > 0)) continue;
     const лонг = /BUY/i.test(о.сторона);
     const закрывает = о.позиция === "LONG" ? !лонг : о.позиция === "SHORT" ? лонг : символыПозиций.includes(о.символ);
     if (закрывает) continue;
@@ -579,13 +579,15 @@ async function поставитьАвтоПлечо(режим: Режим, си
 async function защитаНаБирже(режим: Режим, символ: string, лонг: boolean): Promise<{ sl: boolean; tp: boolean } | null> {
   try {
     const ответ = await fetch(`/api/torg?режим=${режим}&символ=${символ}`, { cache: "no-store" });
-    const json = (await ответ.json()) as { ошибка?: string; ордера?: { тип?: string; сторона?: string }[] };
+    const json = (await ответ.json()) as { ошибка?: string; ордера?: { тип?: string; сторона?: string; позиция?: string; закрытие?: boolean }[] };
     if (json.ошибка) return null;
     const закрывающая = лонг ? "SELL" : "BUY";
     const свои = (json.ордера ?? []).filter((о) => о.сторона === закрывающая);
+    const лимиткаТейк = (о: { тип?: string; позиция?: string; закрытие?: boolean }) =>
+      /^LIMIT$/i.test(о.тип ?? "") && (Boolean(о.закрытие) || /LONG|SHORT/i.test(о.позиция ?? ""));
     return {
       sl: свои.some((о) => /^STOP/i.test(о.тип ?? "")),
-      tp: свои.some((о) => /TAKE_PROFIT/i.test(о.тип ?? "")),
+      tp: свои.some((о) => /TAKE_PROFIT/i.test(о.тип ?? "") || лимиткаТейк(о)),
     };
   } catch {
     return null;
