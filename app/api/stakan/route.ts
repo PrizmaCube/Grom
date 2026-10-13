@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { получитьПлотностиСтакана } from "@/библиотека/биржа";
+import { нормализоватьРежим, получитьПлотностиСтакана } from "@/библиотека/биржа";
 
 const СИМВОЛ = /^[A-Z0-9]{2,15}-USDT$/;
 
@@ -11,8 +11,9 @@ export async function GET(запрос: NextRequest) {
     return NextResponse.json({ ошибка: "Неверный символ" }, { status: 400 });
   }
   try {
-    // Плотности только реального стакана: в demo стакан заполнен искусственной ликвидностью.
-    const плотности = await получитьПлотностиСтакана(символ, 12, "live");
+    // Плотности стакана той площадки, где стоят ордера.
+    const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
+    const плотности = await получитьПлотностиСтакана(символ, 12, режим);
     return NextResponse.json({ символ, плотности });
   } catch (ошибка) {
     const сообщение = ошибка instanceof Error ? ошибка.message : "Ошибка стакана";
