@@ -1390,6 +1390,62 @@ button { font: inherit; }
 }
 .история-ошибка { color: #fb7185; }
 
+.демо-панель {
+  width: min(380px, calc(100vw - 24px));
+  max-height: none;
+}
+.демо-статы {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 12px;
+}
+.демо-ряд {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+.демо-ряд + .демо-ряд { border-top: 1px solid #16202a; }
+.демо-ряд b { font-weight: 600; color: #e8eef5; }
+.демо-баланс {
+  display: flex;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid #1c2834;
+}
+.демо-баланс input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #243140;
+  background: #121a22;
+  color: #e8eef5;
+  font-size: 12px;
+  outline: none;
+}
+.демо-баланс input:focus { border-color: #3b4d5e; }
+.демо-баланс button {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #2c4a66;
+  background: #15283a;
+  color: #cfe6ff;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.демо-баланс button:disabled { opacity: 0.5; cursor: default; }
+.демо-баланс .демо-сброс {
+  border-color: #5a2a36;
+  background: #2a1219;
+  color: #fecdd3;
+}
+
 @media (max-width: 699px) {
   .история-колонки,
   .история-ряд {

@@ -11,9 +11,11 @@ import {
   секундПаузыRest,
   снимокСчёта,
   снимокТорговли,
-  ценыИсполнения,
+  спекаКонтракта,
+  ценаРынка,
   type Режим,
 } from "@/библиотека/биржа";
+import { демоДействие, демоСнимок } from "@/библиотека/демо-счёт";
 
 const СИМВОЛ = /^[A-Z0-9]{2,15}-USDT$/;
 
@@ -92,6 +94,17 @@ export async function GET(запрос: NextRequest) {
   const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
   const символ = (запрос.nextUrl.searchParams.get("символ") ?? "").toUpperCase();
   try {
+    if (символ && !СИМВОЛ.test(символ)) {
+      return NextResponse.json({ ошибка: "Неверный символ" }, { status: 400 });
+    }
+    if (символ && запрос.nextUrl.searchParams.get("цена") === "1") {
+      const цена = await ценаРынка(символ);
+      return NextResponse.json({ исполнение: цена, рынок: цена });
+    }
+    if (режим === "demo") {
+      if (!символ) return NextResponse.json(демоСнимок());
+      return NextResponse.json({ ...демоСнимок(символ), спека: await спекаКонтракта(символ) });
+    }
     if (!символ) {
       const проверить = (запрос.nextUrl.searchParams.get("проверить") ?? "")
         .split(",")
@@ -99,12 +112,6 @@ export async function GET(запрос: NextRequest) {
         .filter((с) => СИМВОЛ.test(с));
       const счёт = await снимокСчёта(режим, проверить);
       return NextResponse.json(счёт);
-    }
-    if (!СИМВОЛ.test(символ)) {
-      return NextResponse.json({ ошибка: "Неверный символ" }, { status: 400 });
-    }
-    if (запрос.nextUrl.searchParams.get("цена") === "1") {
-      return NextResponse.json(await ценыИсполнения(режим, символ));
     }
     const снимок = await снимокТорговли(режим, символ);
     return NextResponse.json(снимок);
@@ -120,6 +127,10 @@ export async function GET(запрос: NextRequest) {
 }
 
 async function исполнить(режим: Режим, действие: string, символ: string, тело: Record<string, unknown>): Promise<Ответ> {
+  if (режим === "demo") {
+    const результат = await демоДействие(действие, символ, тело);
+    return результат ? ок(результат) : отказ("Неизвестное действие");
+  }
   if (действие === "лимит") {
     const база = {
       symbol: символ,
@@ -148,7 +159,7 @@ async function исполнить(режим: Режим, действие: stri
     try {
       return ок({ ордер: await выставитьОрдер(режим, { ...база, ...защита }) });
     } catch (ошибка) {
-      // 101400: TP/SL уже по ту сторону цены площадки (VST ≠ реальный рынок) — входим без них, их поставит терминал.
+      // 101400: TP/SL уже по ту сторону текущей цены — входим без них, их поставит терминал.
       const текст = ошибка instanceof Error ? ошибка.message : "";
       if (!Object.keys(защита).length || !/101400|Price must be/i.test(текст)) throw ошибка;
       console.warn(`[апи/торг] рынок ${символ}: ${текст} — вход без прикреплённых TP/SL`);
@@ -329,7 +340,7 @@ export async function POST(запрос: NextRequest) {
   if (!СИМВОЛ.test(символ)) {
     return NextResponse.json({ ошибка: "Неверный символ" }, { status: 400 });
   }
-  if (restЗаблокирован()) {
+  if (режим === "live" && restЗаблокирован()) {
     логПаузы("биржа на паузе — ордера не шлём, ждём");
     return NextResponse.json({ ошибка: `BingX: лимит частоты, пауза ${секундПаузыRest()}с` }, { status: 429 });
   }

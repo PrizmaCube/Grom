@@ -7,18 +7,11 @@ import { плотностиИзГлубины, type ПлотностьСтака
 
 export type { ПлотностьСтакана };
 
+/** live — счёт BingX; demo — свой кошелёк (библиотека/демо-счёт), рынок у обоих реальный. */
 export type Режим = "demo" | "live";
 
-const БАЗЫ: Record<Режим, { rest: string[]; ws: string }> = {
-  live: {
-    rest: ["https://open-api.bingx.com", "https://open-api.bingx.pro"],
-    ws: "wss://open-api-swap.bingx.com/swap-market",
-  },
-  demo: {
-    rest: ["https://open-api-vst.bingx.com", "https://open-api-vst.bingx.pro"],
-    ws: "wss://vst-open-api-ws.bingx.com/swap-market",
-  },
-};
+const REST_БАЗЫ = ["https://open-api.bingx.com", "https://open-api.bingx.pro"];
+const WS_РЫНКА = "wss://open-api-swap.bingx.com/swap-market";
 
 const ТАЙМФРЕЙМЫ = new Set(["1m", "5m", "15m", "1h"]);
 
@@ -119,8 +112,8 @@ function jsonБиржи(текст: string): Record<string, unknown> {
   return JSON.parse(безопасный) as Record<string, unknown>;
 }
 
-export function адресПотока(режим: Режим): string {
-  return БАЗЫ[режим].ws;
+export function адресПотока(): string {
+  return WS_РЫНКА;
 }
 
 export function нормализоватьРежим(значение: string | null | undefined): Режим {
@@ -200,9 +193,9 @@ export async function запросБиржи(
   метод: "GET" | "POST" | "PUT" | "DELETE",
   путь: string,
   параметры: Record<string, unknown> = {},
-  запаснойРежим?: Режим,
   попытка = 0
 ): Promise<unknown> {
+  if (режим !== "live") throw new Error("demo-счёт ведётся локально — подписанных запросов к бирже нет");
   await ждатьЛимитЧастоты(попытка);
   await занятьСлот(режим, метод, путь);
 
@@ -226,10 +219,7 @@ export async function запросБиржи(
   const подпись = crypto.createHmac("sha256", секрет).update(строка).digest("hex");
   const подписано = `${строка}&signature=${подпись}`;
 
-  const базы = [...БАЗЫ[режим].rest];
-  if (запаснойРежим && запаснойРежим !== режим) {
-    базы.push(...БАЗЫ[запаснойРежим].rest);
-  }
+  const базы = REST_БАЗЫ;
 
   let последняяОшибка: unknown;
   for (const база of базы) {
@@ -264,7 +254,7 @@ export async function запросБиржи(
           отметитьЛимитЧастоты(сообщение);
           if (json.code === 100410 && попытка < 1 && !/positionHistory|allFillOrders|income/i.test(путь)) {
             await ждатьЛимитЧастоты(попытка);
-            return запросБиржи(режим, метод, путь, параметры, запаснойРежим, попытка + 1);
+            return запросБиржи(режим, метод, путь, параметры, попытка + 1);
           }
           throw new Error(`BingX ${json.code}: лимит частоты, пауза ${Math.ceil(Math.max(0, блокRestДо - Date.now()) / 1000)}с`);
         }
@@ -327,18 +317,14 @@ export function разобратьСвечи(данные: unknown): Свеча[
   return уникальные;
 }
 
-async function запросПубличный(
-  путь: string,
-  параметры: Record<string, unknown> = {},
-  режим: Режим = "live"
-): Promise<unknown> {
+async function запросПубличный(путь: string, параметры: Record<string, unknown> = {}): Promise<unknown> {
   проверитьПараметры(параметры);
   const строка = Object.keys(параметры)
     .sort()
     .map((к) => `${к}=${параметры[к]}`)
     .join("&");
   let последняяОшибка: unknown;
-  for (const база of БАЗЫ[режим].rest) {
+  for (const база of REST_БАЗЫ) {
     try {
       const url = `${база}${путь}${строка ? `?${строка}` : ""}`;
       const ответ = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(12000) });
@@ -356,8 +342,8 @@ async function запросПубличный(
       return json.data ?? json;
     } catch (ошибка) {
       последняяОшибка = ошибка;
-      if (!сетьИлиТаймаут(ошибка) && база !== БАЗЫ.live.rest[БАЗЫ.live.rest.length - 1]) continue;
-      if (!сетьИлиТаймаут(ошибка) || база === БАЗЫ.live.rest[БАЗЫ.live.rest.length - 1]) throw ошибка;
+      if (!сетьИлиТаймаут(ошибка) && база !== REST_БАЗЫ[REST_БАЗЫ.length - 1]) continue;
+      if (!сетьИлиТаймаут(ошибка) || база === REST_БАЗЫ[REST_БАЗЫ.length - 1]) throw ошибка;
     }
   }
   throw последняяОшибка instanceof Error ? последняяОшибка : new Error("Нет ответа биржи");
@@ -450,7 +436,6 @@ async function сОграничениемСвечей<T>(работа: () => Pro
 }
 
 export async function получитьСвечи(
-  режим: Режим,
   символ: string,
   таймфрейм: string,
   лимит = 500,
@@ -459,7 +444,7 @@ export async function получитьСвечи(
 ): Promise<Свеча[]> {
   const интервал = нормализоватьТаймфрейм(таймфрейм);
   const размер = Math.min(Math.max(лимит, 1), 1440);
-  const ключ = `${режим}:${символ}:${интервал}:${до ?? 0}:${размер}`;
+  const ключ = `${символ}:${интервал}:${до ?? 0}:${размер}`;
   const кэш = кэшСвечей.get(ключ);
   if (кэш && Date.now() - кэш.время < 20_000) return кэш.свечи;
   const работа = async () => {
@@ -470,13 +455,13 @@ export async function получитьСвечи(
     };
     if (до) параметры.endTime = до;
     try {
-      const данные = await запросПубличный("/openApi/swap/v3/quote/klines", параметры, режим);
+      const данные = await запросПубличный("/openApi/swap/v3/quote/klines", параметры);
       const свечи = разобратьСвечи(данные);
       кэшСвечей.set(ключ, { время: Date.now(), свечи });
       return свечи;
     } catch (ошибка) {
       console.warn("[свечи] публичный запрос не прошёл, пробую подписанный", ошибка instanceof Error ? ошибка.message : ошибка);
-      const данные = await запросБиржи(режим, "GET", "/openApi/swap/v3/quote/klines", параметры, режим);
+      const данные = await запросБиржи("live", "GET", "/openApi/swap/v3/quote/klines", параметры);
       const свечи = разобратьСвечи(данные);
       кэшСвечей.set(ключ, { время: Date.now(), свечи });
       return свечи;
@@ -499,7 +484,7 @@ export async function получитьБаланс(режим: Режим) {
         });
   const список = Array.isArray(данные) ? данные : данные ? [данные] : [];
   const usdt =
-    список.find((строка) => ["USDT", "VST"].includes(String((строка as { asset?: string }).asset ?? "").toUpperCase())) ??
+    список.find((строка) => String((строка as { asset?: string }).asset ?? "").toUpperCase() === "USDT") ??
     список[0] ??
     {};
   const строка = usdt as Record<string, unknown>;
@@ -515,8 +500,8 @@ export async function получитьБаланс(режим: Режим) {
   };
 }
 
-export function пингБиржи(режим: Режим): Promise<number> {
-  const хост = new URL(БАЗЫ[режим].rest[0]).hostname;
+export function пингБиржи(): Promise<number> {
+  const хост = new URL(REST_БАЗЫ[0]).hostname;
   return new Promise((resolve, reject) => {
     const старт = performance.now();
     const сокет = net.connect({ host: хост, port: 443, timeout: 4000 }, () => {
@@ -549,13 +534,9 @@ async function сОграничениемСтакана<T>(работа: () => P
   }
 }
 
-export async function получитьПлотностиСтакана(
-  символ: string,
-  лимит = 12,
-  режим: Режим = "live"
-): Promise<ПлотностьСтакана[]> {
+export async function получитьПлотностиСтакана(символ: string, лимит = 12): Promise<ПлотностьСтакана[]> {
   const символБиржи = символ.toUpperCase();
-  const ключ = `${режим}:${символБиржи}`;
+  const ключ = символБиржи;
   const сейчас = Date.now();
   const кэш = кэшПлотностей.get(ключ);
   if (кэш && сейчас - кэш.время < 1600) return кэш.плотности.slice(0, лимит);
@@ -564,11 +545,10 @@ export async function получитьПлотностиСтакана(
     const повтор = кэшПлотностей.get(ключ);
     if (повтор && Date.now() - повтор.время < 1600) return повтор.плотности.slice(0, лимит);
 
-    const данные = (await запросПубличный(
-      "/openApi/swap/v2/quote/depth",
-      { symbol: символБиржи, limit: 50 },
-      режим
-    )) as Record<string, unknown>;
+    const данные = (await запросПубличный("/openApi/swap/v2/quote/depth", { symbol: символБиржи, limit: 50 })) as Record<
+      string,
+      unknown
+    >;
     const выбранные = плотностиИзГлубины(данные.bids ?? данные.Bids, данные.asks ?? данные.Asks, лимит);
     кэшПлотностей.set(ключ, { время: Date.now(), плотности: выбранные });
     return выбранные.slice(0, лимит);
@@ -582,13 +562,13 @@ const КЛЮЧ_ЖИВЁТ_МС = 50 * 60_000;
 export async function получитьКлючПотока(режим: Режим): Promise<{ listenKey: string; ws: string }> {
   const кэш = ключиПотока.get(режим);
   if (кэш && Date.now() - кэш.продлён < КЛЮЧ_ЖИВЁТ_МС) {
-    return { listenKey: кэш.listenKey, ws: `${адресПотока(режим)}?listenKey=${кэш.listenKey}` };
+    return { listenKey: кэш.listenKey, ws: `${адресПотока()}?listenKey=${кэш.listenKey}` };
   }
   const данные = (await запросБиржи(режим, "POST", "/openApi/user/auth/userDataStream")) as Record<string, unknown>;
   const listenKey = String(данные.listenKey ?? (данные.data as { listenKey?: string } | undefined)?.listenKey ?? "");
   if (!listenKey) throw new Error("Биржа не выдала listenKey");
   ключиПотока.set(режим, { listenKey, продлён: Date.now() });
-  return { listenKey, ws: `${адресПотока(режим)}?listenKey=${listenKey}` };
+  return { listenKey, ws: `${адресПотока()}?listenKey=${listenKey}` };
 }
 
 export async function продлитьКлючПотока(режим: Режим, listenKey: string): Promise<void> {
@@ -733,6 +713,34 @@ const СПЕКА_ЗАПАС: СпекаКонтракта = {
   минUsdt: 0,
 };
 
+function спекаИзКонтрактов(контрактыСырые: unknown, символ: string): СпекаКонтракта {
+  const контракт = списокИз(контрактыСырые).find((к) => String(к.symbol) === символ) ?? списокИз(контрактыСырые)[0] ?? {};
+  return {
+    шагЦены: число(контракт.tickSize, 0) || 10 ** -Math.max(0, число(контракт.pricePrecision, 4)),
+    шагКолва: число(контракт.size, 0) || 10 ** -Math.max(0, число(контракт.quantityPrecision, 4)),
+    точностьЦены: число(контракт.pricePrecision, 4),
+    точностьКолва: число(контракт.quantityPrecision, 4),
+    минКолво: число(контракт.tradeMinQuantity, 0),
+    минUsdt: число(контракт.tradeMinUSDT, 0),
+  };
+}
+
+const кэшСпеки = new Map<string, { время: number; спека: СпекаКонтракта }>();
+
+/** Шаги цены и количества реального контракта — по ним считает и demo-кошелёк. */
+export async function спекаКонтракта(символ: string): Promise<СпекаКонтракта> {
+  const кэш = кэшСпеки.get(символ);
+  if (кэш && Date.now() - кэш.время < 10 * 60_000) return кэш.спека;
+  try {
+    const спека = спекаИзКонтрактов(await запросПубличный("/openApi/swap/v2/quote/contracts", { symbol: символ }), символ);
+    кэшСпеки.set(символ, { время: Date.now(), спека });
+    return спека;
+  } catch (ошибка) {
+    if (кэш) return кэш.спека;
+    throw ошибка;
+  }
+}
+
 async function метаТорговли(режим: Режим, символ: string) {
   const ключ = `${режим}:${символ}`;
   const кэш = кэшМетаТорговли.get(ключ);
@@ -742,7 +750,7 @@ async function метаТорговли(режим: Режим, символ: st
   const [плечоРез, dualРез, контрактыРез] = await Promise.allSettled([
     запросБиржи(режим, "GET", "/openApi/swap/v2/trade/leverage", { symbol: символ }),
     запросБиржи(режим, "GET", "/openApi/swap/v1/positionSide/dual"),
-    запросПубличный("/openApi/swap/v2/quote/contracts", { symbol: символ }, "live"),
+    запросПубличный("/openApi/swap/v2/quote/contracts", { symbol: символ }),
   ]);
   const плечоСырое = плечоРез.status === "fulfilled" ? плечоРез.value : {};
   const dualСырой = dualРез.status === "fulfilled" ? dualРез.value : {};
@@ -750,15 +758,7 @@ async function метаТорговли(режим: Режим, символ: st
   const плечоОбъект = (Array.isArray(плечоСырое) ? плечоСырое[0] : плечоСырое) as Record<string, unknown>;
   const dualОбъект = (dualСырой ?? {}) as Record<string, unknown>;
   const dual = dualОбъект.dualSidePosition === true || dualОбъект.dualSidePosition === "true";
-  const контракт = списокИз(контрактыСырые).find((к) => String(к.symbol) === символ) ?? списокИз(контрактыСырые)[0] ?? {};
-  const спека: СпекаКонтракта = {
-    шагЦены: число(контракт.tickSize, 0) || 10 ** -Math.max(0, число(контракт.pricePrecision, 4)),
-    шагКолва: число(контракт.size, 0) || 10 ** -Math.max(0, число(контракт.quantityPrecision, 4)),
-    точностьЦены: число(контракт.pricePrecision, 4),
-    точностьКолва: число(контракт.quantityPrecision, 4),
-    минКолво: число(контракт.tradeMinQuantity, 0),
-    минUsdt: число(контракт.tradeMinUSDT, 0),
-  };
+  const спека = спекаИзКонтрактов(контрактыСырые, символ);
   const готово = {
     время: Date.now(),
     плечо: число(плечоОбъект.longLeverage ?? плечоОбъект.leverage, кэш?.плечо ?? 10) || 10,
@@ -1278,35 +1278,15 @@ export async function историяСделок(режим: Режим, _зап
   return сделки;
 }
 
-async function последняяЦена(база: string, символ: string): Promise<number> {
-  const ответ = await fetch(`${база}/openApi/swap/v2/quote/ticker?symbol=${символ}`, {
+/** Последняя цена реального рынка: по ней исполняет и BingX, и demo-кошелёк. */
+export async function ценаРынка(символ: string): Promise<number> {
+  const ответ = await fetch(`${REST_БАЗЫ[0]}/openApi/swap/v2/quote/ticker?symbol=${символ}`, {
     cache: "no-store",
     signal: AbortSignal.timeout(5000),
   });
   const json = jsonБиржи(await ответ.text());
   const данные = (json.data ?? {}) as Record<string, unknown>;
   return число(данные.lastPrice);
-}
-
-const кэшЦенПлощадки = new Map<Режим, { время: number; цены: Map<string, number> }>();
-
-/** Последние цены всех контрактов площадки режима (demo — VST). Монеты нет в карте — на площадке её не торгуют. */
-export async function ценыПлощадки(режим: Режим): Promise<Map<string, number>> {
-  const кэш = кэшЦенПлощадки.get(режим);
-  if (кэш && Date.now() - кэш.время < 30_000) return кэш.цены;
-  const цены = new Map<string, number>();
-  for (const т of списокИз(await запросПубличный("/openApi/swap/v2/quote/ticker", {}, режим))) {
-    const символ = String(т.symbol ?? "");
-    if (символ) цены.set(символ, число(т.lastPrice));
-  }
-  if (цены.size) кэшЦенПлощадки.set(режим, { время: Date.now(), цены });
-  return цены;
-}
-
-/** Цена там, где исполнится ордер. Мозг и график смотрят ту же площадку, поэтому «рынок» — та же цена. */
-export async function ценыИсполнения(режим: Режим, символ: string): Promise<{ исполнение: number; рынок: number }> {
-  const исполнение = await последняяЦена(БАЗЫ[режим].rest[0], символ);
-  return { исполнение, рынок: исполнение };
 }
 
 export type ИтогPnl = {
@@ -1489,9 +1469,9 @@ export async function отобратьРынок(режим: Режим): Promis
 }> {
   // Публичные котировки: у них свой лимит, бан подписанных запросов счёта сетку монет не обнуляет.
   const [тикерыСырые, премииСырые, контрактыСырые] = await Promise.all([
-    запросПубличный("/openApi/swap/v2/quote/ticker", {}, "live"),
-    запросПубличный("/openApi/swap/v2/quote/premiumIndex", {}, "live"),
-    запросПубличный("/openApi/swap/v2/quote/contracts", {}, "live"),
+    запросПубличный("/openApi/swap/v2/quote/ticker"),
+    запросПубличный("/openApi/swap/v2/quote/premiumIndex"),
+    запросПубличный("/openApi/swap/v2/quote/contracts"),
   ]);
 
   const активные = new Set(
@@ -1586,11 +1566,11 @@ export async function отобратьРынок(режим: Режим): Promis
   кандидаты = кандидаты.slice(0, Math.max(9, Math.min(36, кандидаты.length)));
 
   try {
-    const btcСвечи = await получитьСвечи(режим, "BTC-USDT", "15m", 64);
+    const btcСвечи = await получитьСвечи("BTC-USDT", "15m", 64);
     await Promise.all(
       кандидаты.map(async (монета) => {
         try {
-          const свечи = await получитьСвечи(режим, монета.символ, "15m", 64);
+          const свечи = await получитьСвечи(монета.символ, "15m", 64);
           монета.корреляцияBtc = корреляцияПоСвечам(свечи, btcСвечи);
         } catch (ошибка) {
           монета.корреляцияBtc = 0.5;
@@ -1620,7 +1600,7 @@ export async function отобратьРынок(режим: Режим): Promis
   return {
     режим,
     обновлено: Date.now(),
-    wsРынок: БАЗЫ.live.ws,
+    wsРынок: WS_РЫНКА,
     btc,
     монеты: топ,
     каталог,

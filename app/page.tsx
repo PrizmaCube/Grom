@@ -436,6 +436,117 @@ function История({ сделки, грузим, ошибка }: { сдел
   );
 }
 
+type ИтогСчёта = {
+  реализовано: number;
+  комиссии: number;
+  фандинг: number;
+  итого: number;
+  сделок: number;
+  с: number;
+  /** Только у demo-кошелька. */
+  старт?: number;
+  побед?: number;
+  поражений?: number;
+  лучшая?: number;
+  худшая?: number;
+  просадка?: number;
+};
+
+/** Свой demo-кошелёк поверх реального рынка: баланс задаётся здесь, статистика — своя. */
+function ДемоКошелёк({ кошелёк, итог, onИзменён }: { кошелёк: number; итог: ИтогСчёта | null; onИзменён: () => void }) {
+  const [открыт, setОткрыт] = useState(false);
+  const [сумма, setСумма] = useState("100");
+  const [занято, setЗанято] = useState(false);
+  const [сообщение, setСообщение] = useState("");
+
+  const применить = async (сброс: boolean) => {
+    const баланс = Number(сумма.replace(",", "."));
+    if (!(баланс > 0)) {
+      setСообщение("введите сумму больше 0");
+      return;
+    }
+    if (сброс && !window.confirm(`Сбросить demo-счёт? Ордера снимутся, позиции закроются без PnL, статистика очистится. Новый баланс: ${баланс} USDT.`)) return;
+    setЗанято(true);
+    try {
+      const ответ = await fetch("/api/balans?режим=demo", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ баланс, сброс }),
+      });
+      const json = await ответ.json();
+      if (json.ошибка) throw new Error(String(json.ошибка));
+      setСообщение(сброс ? `счёт сброшен · ${баланс} USDT` : `баланс ${баланс} USDT`);
+      onИзменён();
+    } catch (ошибка) {
+      setСообщение(ошибка instanceof Error ? ошибка.message : "баланс не изменён");
+    } finally {
+      setЗанято(false);
+    }
+  };
+
+  const сделок = итог?.сделок ?? 0;
+  const винрейт = сделок ? ((итог?.побед ?? 0) / сделок) * 100 : 0;
+  const ряды: [string, string, number?][] = [
+    ["Кошелёк", `${форматЧисла(кошелёк)} USDT`],
+    ["Старт", итог?.старт ? `${форматЧисла(итог.старт)} USDT` : "—"],
+    ["PnL", итог ? форматPnl(итог.итого) : "—", итог?.итого],
+    ["Комиссии", итог ? форматPnl(итог.комиссии) : "—"],
+    ["Сделок", сделок ? `${сделок} · ${итог?.побед ?? 0} в плюс / ${итог?.поражений ?? 0} в минус` : "0"],
+    ["Винрейт", сделок ? `${винрейт.toFixed(1)}%` : "—"],
+    ["Лучшая / худшая", сделок ? `${форматPnl(итог?.лучшая ?? 0)} / ${форматPnl(итог?.худшая ?? 0)}` : "—"],
+    ["Макс. просадка", сделок ? `${форматPnl(-(итог?.просадка ?? 0))}` : "—"],
+  ];
+
+  return (
+    <div className="история-меню">
+      <button
+        className={`история-кнопка ${открыт ? "история-кнопка-он" : ""}`}
+        aria-expanded={открыт}
+        onClick={() => setОткрыт((в) => !в)}
+        title="demo-кошелёк: реальный рынок, исполнение и статистика — свои"
+      >
+        Demo-кошелёк <span className="история-шеврон">{открыт ? "▴" : "▾"}</span>
+      </button>
+      {открыт ? (
+        <div className="история-панель демо-панель" role="dialog" aria-label="demo-кошелёк">
+          <div className="история-шапка">
+            <span>Demo-кошелёк · реальный рынок</span>
+            <button className="история-свернуть" onClick={() => setОткрыт(false)}>
+              свернуть
+            </button>
+          </div>
+          <div className="демо-статы числа">
+            {ряды.map(([имя, значение, знак]) => (
+              <div key={имя} className="демо-ряд">
+                <span>{имя}</span>
+                <b className={знак == null ? "" : знак > 0 ? "text-emerald-400" : знак < 0 ? "text-rose-400" : ""}>{значение}</b>
+              </div>
+            ))}
+          </div>
+          <div className="демо-баланс">
+            <input
+              value={сумма}
+              inputMode="decimal"
+              onChange={(e) => setСумма(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void применить(false);
+              }}
+              aria-label="баланс demo-кошелька, USDT"
+            />
+            <button type="button" disabled={занято} onClick={() => void применить(false)} title="кошелёк станет этой суммой, сделки и статистика остаются">
+              Установить
+            </button>
+            <button type="button" className="демо-сброс" disabled={занято} onClick={() => void применить(true)} title="счёт с нуля: ордера, позиции и статистика очищаются">
+              Сбросить всё
+            </button>
+          </div>
+          {сообщение ? <div className="история-пусто">{сообщение}</div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function ИзбранныеПанель({
   избранные,
   каталог,
@@ -1406,7 +1517,7 @@ export default function Страница() {
   const [рынок, setРынок] = useState<Монета[]>([]);
   const [тф, setТф] = useState<Record<string, Таймфрейм>>({});
   const [баланс, setБаланс] = useState({ эквити: 0, доступно: 0, нереализовано: 0, кошелёк: 0, вДеле: 0, устарело: "" });
-  const [итогPnl, setИтогPnl] = useState<{ реализовано: number; комиссии: number; фандинг: number; итого: number; сделок: number; с: number } | null>(null);
+  const [итогPnl, setИтогPnl] = useState<ИтогСчёта | null>(null);
   const балансДебаунс = useRef(0);
   const [автовходВкл, setАвтовходВкл] = useState(false);
   const [сделки, setСделки] = useState<СделкаИстории[]>([]);
@@ -1791,6 +1902,7 @@ export default function Страница() {
 
   // Эквити меняется с ценой (нереализованный PnL) — WS его не шлёт, освежаем REST.
   useEffect(() => {
+    setИтогPnl(null);
     void загрузитьИтогPnl(режим);
     const таймерИтога = window.setInterval(() => {
       if (!document.hidden) void загрузитьИтогPnl(режим);
@@ -1824,6 +1936,9 @@ export default function Страница() {
   }, [режим, тф]);
 
   useEffect(() => {
+    // Сделки другого счёта не показываем: пустая история нового режима не должна оставлять старый список.
+    сделкиЕстьRef.current = false;
+    setСделки([]);
     void загрузитьИсторию(режим, false);
     // Закрытия сделок приходят по WS (и тогда история грузится сразу) — фоновая сверка редкая.
     // Скрытая вкладка не опрашивает: несколько открытых вкладок не умножают запросы к бирже.
@@ -2357,6 +2472,17 @@ export default function Страница() {
               открытьМонету(символ);
             }}
           />
+          {режим === "demo" ? (
+            <ДемоКошелёк
+              кошелёк={баланс.кошелёк}
+              итог={итогPnl}
+              onИзменён={() => {
+                сделкиЕстьRef.current = false;
+                setСделки([]);
+                обновитьПослеСделки("demo");
+              }}
+            />
+          ) : null}
           <История сделки={сделки} грузим={историяГрузим} ошибка={историяОшибка} />
           <button
             type="button"

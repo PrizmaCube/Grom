@@ -1,6 +1,45 @@
 import pako from "pako";
 import { NextRequest } from "next/server";
 import { адресПотока, нормализоватьРежим } from "@/библиотека/биржа";
+import { демоПодписаться } from "@/библиотека/демо-счёт";
+
+const ЗАГОЛОВКИ_SSE = {
+  "Content-Type": "text/event-stream; charset=utf-8",
+  "Cache-Control": "no-cache, no-transform",
+  Connection: "keep-alive",
+};
+
+/** Поток счёта demo-кошелька: те же события ORDER_TRADE_UPDATE / ACCOUNT_UPDATE, что шлёт BingX. */
+function потокДемо(запрос: NextRequest): Response {
+  const поток = new ReadableStream({
+    start(controller) {
+      const encoder = new TextEncoder();
+      let закрыт = false;
+      const отправить = (текст: string) => {
+        if (закрыт) return;
+        try {
+          controller.enqueue(encoder.encode(текст));
+        } catch {
+          закрыт = true;
+        }
+      };
+      const отписаться = демоПодписаться((текст) => отправить(`data: ${текст}\n\n`));
+      const пульс = setInterval(() => отправить(": пульс\n\n"), 15_000);
+      отправить(`data: ${JSON.stringify({ служебное: "онлайн" })}\n\n`);
+      запрос.signal.addEventListener("abort", () => {
+        закрыт = true;
+        clearInterval(пульс);
+        отписаться();
+        try {
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+      });
+    },
+  });
+  return new Response(поток, { headers: ЗАГОЛОВКИ_SSE });
+}
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -32,8 +71,9 @@ export async function GET(запрос: NextRequest) {
     .slice(0, 40);
   const listenKey = запрос.nextUrl.searchParams.get("listenKey") ?? "";
   const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
-  // И счёт, и рынок (свечи, лента, стакан) — с площадки режима: что на графике, то и исполнит биржа.
-  const адрес = listenKey ? `${адресПотока(режим)}?listenKey=${encodeURIComponent(listenKey)}` : адресПотока(режим);
+  if (listenKey && режим === "demo") return потокДемо(запрос);
+  // Рынок (свечи, лента, стакан) — всегда реальный; счёт real — пользовательский поток BingX.
+  const адрес = listenKey ? `${адресПотока()}?listenKey=${encodeURIComponent(listenKey)}` : адресПотока();
 
   const поток = new ReadableStream({
     start(controller) {
@@ -127,11 +167,5 @@ export async function GET(запрос: NextRequest) {
     },
   });
 
-  return new Response(поток, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-    },
-  });
+  return new Response(поток, { headers: ЗАГОЛОВКИ_SSE });
 }

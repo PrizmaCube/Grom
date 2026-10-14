@@ -1,12 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
-import { нормализоватьРежим, пингБиржи } from "@/библиотека/биржа";
+import { NextResponse } from "next/server";
+import { пингБиржи } from "@/библиотека/биржа";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(запрос: NextRequest) {
-  const режим = нормализоватьРежим(запрос.nextUrl.searchParams.get("режим"));
+export async function GET() {
   try {
-    const пинг = await пингБиржи(режим);
+    const пинг = await пингБиржи();
     return NextResponse.json({ пинг });
   } catch {
     // сеть мигает — не шумим 502, клиент покажет «—»
