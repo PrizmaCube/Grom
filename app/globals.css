@@ -347,6 +347,24 @@ button { font: inherit; }
   font-weight: 650;
 }
 
+.шапка-лента {
+  flex: none;
+  color: #d7e0ea;
+  font-size: 10px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+.шапка-лента em {
+  margin-right: 3px;
+  color: #667588;
+  font-style: normal;
+}
+
+.шапка-лента-быстро {
+  color: #fde68a;
+}
+
 .шапка-черта {
   width: 1px;
   height: 12px;
