@@ -8,6 +8,10 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+RUN mkdir -p данные \
+  && if [ ! -s данные/демо-счёт.json ]; then \
+    printf '%s' '{"версия":1,"создан":0,"старт":100,"кошелёк":100,"пополнения":[],"плечи":{},"ордера":[],"позиции":[],"сделки":[],"тики":{},"счётчик":0}' > данные/демо-счёт.json; \
+  fi
 RUN npm run build
 
 FROM node:22-bookworm-slim AS runner
@@ -24,7 +28,13 @@ RUN apt-get update \
 COPY --from=build --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=build --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=build --chown=nextjs:nodejs /app/public ./public
-RUN mkdir -p данные && chown nextjs:nodejs данные
+COPY --chown=nextjs:nodejs docker-вход.sh ./docker-вход.sh
+RUN mkdir -p данные seed \
+  && chmod +x docker-вход.sh \
+  && chown nextjs:nodejs данные seed
+COPY --from=build --chown=nextjs:nodejs /app/данные/демо-счёт.json ./seed/демо-счёт.json
+COPY --from=build --chown=nextjs:nodejs /app/данные/демо-счёт.json ./данные/демо-счёт.json
+VOLUME ["/app/данные"]
 USER nextjs
 EXPOSE 8080
-CMD ["node", "server.js"]
+CMD ["./docker-вход.sh"]

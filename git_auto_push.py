@@ -488,6 +488,15 @@ def исключить_лишнее_из_индекса():
             ignore_errors=True,
         ):
             ok = False
+    # Demo-кошелёк должен ехать с деплоем — иначе Timeweb поднимает пустой счёт.
+    for name in ("данные/демо-счёт.json", "данные/демо-счёт-откат.json"):
+        if (БАЗОВАЯ_ДИРЕКТОРИЯ / name).is_file():
+            if not _run_git(
+                ["git", "add", "-f", name],
+                f"Оставляем в деплое: {name}",
+                ignore_errors=True,
+            ):
+                ok = False
     return ok
 
 
@@ -500,6 +509,7 @@ def автоматический_push():
     print("📦 Режим: backend (без фронтенд/web/) → Dockerfile для Timeweb")
     if ИСКЛЮЧИТЬ_ИЗ_PUSH:
         print(f"🚫 Исключаем из push: {', '.join(ИСКЛЮЧИТЬ_ИЗ_PUSH)}")
+    print("📌 Demo-кошелёк (данные/демо-счёт.json) едет с деплоем — статистика не сбрасывается")
     print()
 
     if not инициализировать_git_если_нужно():

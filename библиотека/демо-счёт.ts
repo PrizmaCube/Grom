@@ -27,7 +27,12 @@ const ПЛЕЧО_ПО_УМОЛЧАНИЮ = 10;
 const МАКС_СДЕЛОК = 5000;
 /** Сделок по монете не было дольше этого — цену берём с REST (поток мог оборваться). */
 const ЦЕНА_ЖИВЁТ_МС = 4000;
-const ФАЙЛ = path.join(process.cwd(), "данные", process.env.ПРОЕКТ === "откат" ? "демо-счёт-откат.json" : "демо-счёт.json");
+const ИМЯ_СЧЁТА = process.env.ПРОЕКТ === "откат" ? "демо-счёт-откат.json" : "демо-счёт.json";
+/** На Timeweb можно смонтировать диск в ДАННЫЕ — тогда деплой не затирает сделки. */
+const КАТАЛОГ = process.env.ДАННЫЕ || path.join(process.cwd(), "данные");
+const ФАЙЛ = path.join(КАТАЛОГ, ИМЯ_СЧЁТА);
+const ЗАПАС = `${ФАЙЛ}.bak`;
+const СЕМЯ = process.env.ДЕМО_СЕМЯ || path.join(process.cwd(), "seed", ИМЯ_СЧЁТА);
 
 type Сторона = "BUY" | "SELL";
 type ТипОрдера = "LIMIT" | "MARKET" | "TRIGGER_MARKET" | "STOP_MARKET";
@@ -123,6 +128,11 @@ function движок(): Движок {
     опрос: null,
   };
   глоб.__демоСчёт = д;
+  записатьСейчас(д);
+  const сбросить = () => записатьСейчас(д);
+  process.once("SIGTERM", сбросить);
+  process.once("SIGINT", сбросить);
+  process.once("beforeExit", сбросить);
   void запустить(д);
   return д;
 }
@@ -149,29 +159,48 @@ function пустое(баланс: number): Состояние {
   };
 }
 
-function прочитать(): Состояние {
+function какСостояние(сырой: unknown): Состояние | null {
+  const с = сырой as Состояние;
+  if (с?.версия !== 1 || !Number.isFinite(с.кошелёк)) return null;
+  return { ...пустое(ДЕМО_СТАРТ_USDT), ...с };
+}
+
+function прочитатьФайл(путь: string): Состояние | null {
   try {
-    const с = JSON.parse(fs.readFileSync(ФАЙЛ, "utf8")) as Состояние;
-    if (с?.версия === 1 && Number.isFinite(с.кошелёк)) return { ...пустое(ДЕМО_СТАРТ_USDT), ...с };
+    return какСостояние(JSON.parse(fs.readFileSync(путь, "utf8")));
   } catch {
-    /* файла ещё нет — новый счёт */
+    return null;
   }
+}
+
+function прочитать(): Состояние {
+  const с = прочитатьФайл(ФАЙЛ) ?? прочитатьФайл(ЗАПАС) ?? прочитатьФайл(СЕМЯ);
+  if (с) {
+    console.log(`[демо] счёт: ${с.сделки.length} сделок, кошелёк ${с.кошелёк} USDT ← ${ФАЙЛ}`);
+    return с;
+  }
+  console.log(`[демо] новый счёт ${ДЕМО_СТАРТ_USDT} USDT`);
   return пустое(ДЕМО_СТАРТ_USDT);
 }
 
+function записатьСейчас(д: Движок) {
+  try {
+    fs.mkdirSync(path.dirname(ФАЙЛ), { recursive: true });
+    const текст = JSON.stringify(д.с);
+    const временный = `${ФАЙЛ}.tmp`;
+    fs.writeFileSync(временный, текст, "utf8");
+    fs.renameSync(временный, ФАЙЛ);
+    fs.writeFileSync(ЗАПАС, текст, "utf8");
+  } catch (ошибка) {
+    console.warn("[демо] счёт не записан:", ошибка instanceof Error ? ошибка.message : ошибка);
+  }
+}
+
 function записать(д: Движок) {
-  if (д.таймерЗаписи) return;
-  д.таймерЗаписи = setTimeout(() => {
-    д.таймерЗаписи = null;
-    try {
-      fs.mkdirSync(path.dirname(ФАЙЛ), { recursive: true });
-      const временный = `${ФАЙЛ}.tmp`;
-      fs.writeFileSync(временный, JSON.stringify(д.с), "utf8");
-      fs.renameSync(временный, ФАЙЛ);
-    } catch (ошибка) {
-      console.warn("[демо] счёт не записан:", ошибка instanceof Error ? ошибка.message : ошибка);
-    }
-  }, 300);
+  if (д.таймерЗаписи) clearTimeout(д.таймерЗаписи);
+  // Сразу на диск: иначе деплой/рестарт забирает несброшенный буфер и статистика пропадает.
+  записатьСейчас(д);
+  д.таймерЗаписи = null;
 }
 
 /** Убирает хвосты плавающей точки (0.1 + 0.2), иначе остаток позиции в 1e-17 не даёт её закрыть. */

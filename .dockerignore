@@ -5,7 +5,9 @@ node_modules
 .cursor
 .env
 .env.*
-данные
+данные/*
+!данные/демо-счёт.json
+!данные/демо-счёт-откат.json
 tests
 бот
 *.md
