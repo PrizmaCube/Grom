@@ -1,4 +1,6 @@
-/** Горизонтальные уровни — одна реализация для карточки, терминала и мозга. */
+/** Горизонтальные уровни — одна реализация для карточки и терминала. */
+export const ОКНО_ГРАФИКА = 300;
+export const НАКЛОНОВ_НА_ГРАФИКЕ = 4;
 type UTC = import("lightweight-charts").UTCTimestamp;
 type БарУровня = { time: UTC; open: number; high: number; low: number; close: number };
 export type ЛокальныйУровень = { time: UTC; price: number; kind: "high" | "low"; касания?: number };

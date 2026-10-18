@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ОКНО_МОЗГА } from "../app/мозг";
+import { ОКНО_ГРАФИКА as ОКНО_МОЗГА } from "../app/уровни";
 import { загрузить, кадрыРисования, ключЛинии, наборы, type Кадр } from "./replay";
 
 const все = наборы();
