@@ -1539,7 +1539,7 @@ export default function Страница() {
   const [баланс, setБаланс] = useState({ эквити: 0, доступно: 0, нереализовано: 0, кошелёк: 0, вДеле: 0, устарело: "" });
   const [итогPnl, setИтогPnl] = useState<ИтогСчёта | null>(null);
   const балансДебаунс = useRef(0);
-  const [автовходВкл, setАвтовходВкл] = useState(false);
+  const [автовходВкл, setАвтовходВкл] = useState(() => автовходВключён());
   const [сделки, setСделки] = useState<СделкаИстории[]>([]);
   const [историяГрузим, setИсторияГрузим] = useState(true);
   const [историяОшибка, setИсторияОшибка] = useState("");

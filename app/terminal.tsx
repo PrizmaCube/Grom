@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as PointerEventReact, type RefObject } from "react";
 import { выбратьРабочийУровень } from "./рабочий-уровень";
 import { НАКЛОНОВ_НА_ГРАФИКЕ, ОКНО_ГРАФИКА } from "./уровни";
-import { прогнозСвечей, подписьПрогноза, пояснениеПрогноза } from "./прогноз";
 import {
   биржаНаПаузе,
   паузаБиржиОсталось,
@@ -2397,29 +2396,7 @@ export function Терминал({
       }
       chart.timeScale().subscribeVisibleLogicalRangeChange(наСдвиг);
       const нарисоватьПрогноз = () => {
-        if (таймфрейм !== "1m") {
-          прогноз.setData([]);
-          return;
-        }
-        const данные = (свечи.data() as БарУровня[]).length ? (свечи.data() as БарУровня[]) : рядСвечей;
-        const объёмы = объём.data() as { time: number; value: number }[];
-        const бары = данные.map((б, i) => ({
-          time: Number(б.time),
-          open: б.open,
-          high: б.high,
-          low: б.low,
-          close: б.close,
-          volume: объёмы[i]?.value ?? 0,
-        }));
-        прогноз.setData(
-          прогнозСвечей(бары).map((с) => ({
-            time: с.time as UTC,
-            open: с.open,
-            high: с.high,
-            low: с.low,
-            close: с.close,
-          }))
-        );
+        прогноз.setData([]);
       };
       свечи.subscribeDataChanged((scope) => {
         if (!жив || scope === "full") return;
@@ -2910,8 +2887,8 @@ export function Терминал({
             </button>
           </div>
         </div>
-        <div className="терминал-статус картина числа text-slate-500" title={таймфрейм === "1m" ? пояснениеПрогноза() : "прогноз только на 1m"}>
-          {таймфрейм === "1m" ? подписьПрогноза() : "прогноз 1m"}
+        <div className="терминал-статус картина числа text-slate-500" title="Вход, когда тело свечи закрылось за уровнем или ретест удержан. Фитиль без закрытия — ложный пробой.">
+          пробой по свечам
         </div>
       </header>
       <div
