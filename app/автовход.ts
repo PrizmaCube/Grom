@@ -126,9 +126,30 @@ const ВЕДУЩАЯ_ЖИВЁТ_МС = 6_000;
 let серверВедущая = false;
 let серверВремя = 0;
 
-async function спроситьСервер() {
+function вкладкаВФокусе(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus();
+}
+
+function отпуститьВкладку() {
+  серверВедущая = false;
+  серверВремя = 0;
+  navigator.sendBeacon?.(`/api/zamok?id=${ВКЛАДКА}&снять=1`);
   try {
-    const ответ = await fetch(`/api/zamok?id=${ВКЛАДКА}`, { cache: "no-store" });
+    const запись = JSON.parse(window.localStorage.getItem(КЛЮЧ_ВЕДУЩЕЙ) ?? "null") as { id: string } | null;
+    if (запись?.id === ВКЛАДКА) window.localStorage.removeItem(КЛЮЧ_ВЕДУЩЕЙ);
+  } catch {
+    /* не критично */
+  }
+}
+
+async function спроситьСервер() {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    отпуститьВкладку();
+    return;
+  }
+  const забрать = вкладкаВФокусе() ? "1" : "0";
+  try {
+    const ответ = await fetch(`/api/zamok?id=${ВКЛАДКА}&забрать=${забрать}`, { cache: "no-store" });
     const json = (await ответ.json()) as { ведущая?: boolean };
     серверВедущая = Boolean(json.ведущая);
     серверВремя = Date.now();
@@ -141,15 +162,14 @@ async function спроситьСервер() {
 function вкладкаВедёт(): boolean {
   if (typeof window === "undefined") return false;
   if (!серверВедущая || Date.now() - серверВремя > ВЕДУЩАЯ_ЖИВЁТ_МС) return false;
-  const сейчас = Date.now();
-  try {
-    const запись = JSON.parse(window.localStorage.getItem(КЛЮЧ_ВЕДУЩЕЙ) ?? "null") as { id: string; t: number } | null;
-    if (запись && запись.id !== ВКЛАДКА && сейчас - запись.t < ВЕДУЩАЯ_ЖИВЁТ_МС) return false;
-  } catch {
-    /* битый ключ — занимаем */
-  }
-  window.localStorage.setItem(КЛЮЧ_ВЕДУЩЕЙ, JSON.stringify({ id: ВКЛАДКА, t: сейчас }));
+  window.localStorage.setItem(КЛЮЧ_ВЕДУЩЕЙ, JSON.stringify({ id: ВКЛАДКА, t: Date.now() }));
   return true;
+}
+
+/** Свежий запрос замка прямо перед ордером: смотрящая вкладка забирает его у фоновой. */
+async function занятьВкладку(): Promise<boolean> {
+  await спроситьСервер();
+  return вкладкаВедёт();
 }
 
 if (typeof window !== "undefined") {
@@ -158,14 +178,18 @@ if (typeof window !== "undefined") {
     void спроситьСервер();
     вкладкаВедёт();
   }, 2_000);
+  window.addEventListener("focus", () => {
+    void спроситьСервер();
+  });
+  window.addEventListener("blur", () => {
+    void спроситьСервер();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") отпуститьВкладку();
+    else void спроситьСервер();
+  });
   window.addEventListener("pagehide", () => {
-    navigator.sendBeacon?.(`/api/zamok?id=${ВКЛАДКА}&снять=1`);
-    try {
-      const запись = JSON.parse(window.localStorage.getItem(КЛЮЧ_ВЕДУЩЕЙ) ?? "null") as { id: string } | null;
-      if (запись?.id === ВКЛАДКА) window.localStorage.removeItem(КЛЮЧ_ВЕДУЩЕЙ);
-    } catch {
-      /* не критично */
-    }
+    отпуститьВкладку();
   });
 }
 
@@ -1005,7 +1029,7 @@ export async function выполнитьАвтовход(сигнал: Авто�
   if (!сигнал.план || !(сигнал.входPct >= ПОРОГ_ВХОДА)) {
     return { ок: false, причина: `нет входа / <${ПОРОГ_ВХОДА}%` };
   }
-  if (!вкладкаВедёт()) {
+  if (!(await занятьВкладку())) {
     return { ок: false, причина: "автовход ведёт другая вкладка" };
   }
   const { символ: с, входPct: pct } = сигнал;
@@ -1175,6 +1199,11 @@ export async function выполнитьАвтовход(сигнал: Авто�
       якорьTp: сигнал.план.якорьTp,
       доступно,
     });
+
+    if (!(await занятьВкладку())) {
+      await логАвто({ символ: сигнал.символ, событие: "отказ", причина: "автовход ведёт другая вкладка" });
+      return { ок: false, причина: "автовход ведёт другая вкладка" };
+    }
 
     await поставитьАвтоПлечо(сигнал.режим, сигнал.символ, dualMode ? позицияСторона : "BOTH");
 
