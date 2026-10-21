@@ -145,6 +145,8 @@ button { font: inherit; }
   background: #121a22;
   color: #e8eef5;
 }
+.бектест-режимы { grid-column: 1 / -1; display: flex; gap: 18px; color: #e8eef5; font-size: 14px; }
+.бектест-режимы label { flex-direction: row; align-items: center; gap: 8px; color: #e8eef5; }
 .бектест-наборы { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .бектест-наборы button {
   height: 32px;
@@ -209,6 +211,29 @@ button { font: inherit; }
 .бектест-стат b { font-size: 22px; font-variant-numeric: tabular-nums; }
 .бектест-стат span, .бектест-стат p { color: #aeb8c2; font-size: 13px; }
 .бектест-стат p { grid-column: 1 / -1; margin: 0; }
+.бектест-сделки { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; }
+.бектест-сделки-шапка { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.бектест-сделки-шапка button {
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #1d4ed8;
+  color: white;
+  font-weight: 650;
+}
+.бектест-сделки-шапка button:disabled { opacity: 0.45; }
+.бектест-сделка {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid #1c2733;
+  border-radius: 8px;
+  background: #0d141c;
+}
+.бектест-сделка-лишняя { border-color: #7f1d1d; background: #1a1012; }
 @media (max-width: 800px) {
   .бектест-стат { grid-template-columns: 1fr; }
 }
