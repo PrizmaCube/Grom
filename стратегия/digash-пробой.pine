@@ -1,0 +1,140 @@
+//@version=6
+// Marks only. No orders.
+// ПРОБОЙ: the candle closed beyond the level.
+// ЗАКОЛ: the wick pierced the level and the close came back.
+// Latin names: Pine rejects Cyrillic identifiers.
+indicator("Digash break and pin", overlay=true, max_labels_count=500)
+
+pivotLen = input.int(5, "Bars beside a swing", minval=2, maxval=10)
+lookback = input.int(90, "Level window, bars", minval=40, maxval=200)
+minTouches = input.int(3, "Min touches", minval=2, maxval=8)
+tolAtr = input.float(0.22, "Touch tolerance, ATR", minval=0.10, maxval=0.80, step=0.05)
+minSpan = input.int(28, "Touches must span, bars", minval=6, maxval=80)
+maxDistAtr = input.float(1.6, "Level must be within, ATR", minval=0.4, maxval=4, step=0.1)
+pierceAtr = input.float(0.12, "Pin wick beyond level, ATR", minval=0.02, maxval=1, step=0.01)
+bodyAtr = input.float(0.80, "Break body, ATR", minval=0.15, maxval=2, step=0.05)
+closeAtr = input.float(0.30, "Break close beyond level, ATR", minval=0.05, maxval=1, step=0.01)
+
+tr = math.max(high - low, math.max(math.abs(high - close[1]), math.abs(low - close[1])))
+atr = ta.sma(tr, 48)
+
+f_shelf(isHigh) =>
+    bars = array.new_float()
+    int width = lookback + pivotLen
+    for i = 0 to width
+        array.push(bars, isHigh ? high[i] : low[i])
+    prices = array.new_float()
+    offs = array.new_int()
+    // Oldest swing first. The touch count walks this order and skips bars closer than 2.
+    for i = lookback to pivotLen
+        bool isSwing = true
+        pivot = array.get(bars, i)
+        for j = 1 to pivotLen
+            older = array.get(bars, i + j)
+            newer = array.get(bars, i - j)
+            if isHigh
+                if older > pivot or newer >= pivot
+                    isSwing := false
+            else
+                if older < pivot or newer <= pivot
+                    isSwing := false
+        if isSwing
+            array.push(prices, pivot)
+            array.push(offs, i)
+    float price = na
+    int touches = 0
+    int newest = 1000000
+    int oldest = 0
+    int n = array.size(prices)
+    tol = math.max(nz(atr) * tolAtr, close * 0.0008)
+    if n >= minTouches and tol > 0
+        for s = 0 to n - 1
+            seed = array.get(prices, s)
+            group = array.new_float()
+            int prev = -1
+            int tail = 1000000
+            int head = 0
+            for j = 0 to n - 1
+                p = array.get(prices, j)
+                o = array.get(offs, j)
+                if math.abs(p - seed) <= tol and (prev == -1 or prev - o >= 2)
+                    array.push(group, p)
+                    prev := o
+                    tail := o
+                    if o > head
+                        head := o
+            int k = array.size(group)
+            int cover = head - tail
+            if k >= minTouches and cover >= minSpan and (k > touches or (k == touches and tail < newest))
+                array.sort(group, order.ascending)
+                price := array.get(group, int(k / 2))
+                touches := k
+                newest := tail
+                oldest := head
+    [price, touches, newest]
+
+[hiPrice, hiTouches, hiLast] = f_shelf(true)
+[loPrice, loTouches, loLast] = f_shelf(false)
+
+hiDist = na(hiPrice) or na(atr) or atr <= 0 ? 999.0 : math.abs(close - hiPrice) / atr
+loDist = na(loPrice) or na(atr) or atr <= 0 ? 999.0 : math.abs(close - loPrice) / atr
+hiOk = hiTouches >= minTouches and hiDist <= maxDistAtr
+loOk = loTouches >= minTouches and loDist <= maxDistAtr
+useHigh = hiOk and (not loOk or hiDist < loDist or (hiDist == loDist and hiTouches >= loTouches))
+lvl = useHigh ? hiPrice : loOk ? loPrice : na
+lvlTouches = useHigh ? hiTouches : loOk ? loTouches : 0
+
+// Which side the previous close was on decides the attack.
+fromBelow = not na(lvl) and close[1] <= lvl
+fromAbove = not na(lvl) and close[1] >= lvl
+pierce = nz(atr) * pierceAtr
+needClose = math.max(nz(atr) * closeAtr, nz(lvl) * 0.0004)
+needBody = nz(atr) * bodyAtr
+
+pinUp = fromBelow and high >= lvl + pierce and close <= lvl
+pinDn = fromAbove and low <= lvl - pierce and close >= lvl
+pin = pinUp or pinDn
+
+body = close - open
+breakUp = fromBelow and not pinUp and body >= needBody and close >= lvl + needClose and close - lvl <= nz(atr) * 1.5
+breakDn = fromAbove and not pinDn and -body >= needBody and close <= lvl - needClose and lvl - close <= nz(atr) * 1.5
+brk = breakUp or breakDn
+
+plot(lvl, "Level", color=useHigh ? color.new(color.red, 0) : color.new(color.teal, 0), linewidth=2)
+
+if barstate.isconfirmed and pin
+    label.new(bar_index, pinUp ? high : low, "PIN", style=pinUp ? label.style_label_down : label.style_label_up, color=color.orange, textcolor=color.white, size=size.small)
+if barstate.isconfirmed and brk
+    label.new(bar_index, breakUp ? low : high, "BREAK", style=breakUp ? label.style_label_up : label.style_label_down, color=breakUp ? color.teal : color.red, textcolor=color.white, size=size.small)
+
+barcolor(pin ? color.new(color.orange, 0) : brk and breakUp ? color.new(color.teal, 0) : brk ? color.new(color.red, 0) : na)
+
+// A break from 6 bars ago is right if price never closed back through the level and moved at least 0.4 ATR further.
+pastUp = breakUp[6]
+pastDn = breakDn[6]
+pastLvl = lvl[6]
+pastAtr = atr[6]
+heldUp = close > pastLvl and close[1] > pastLvl and close[2] > pastLvl and close[3] > pastLvl and close[4] > pastLvl and close[5] > pastLvl and ta.highest(high, 6) >= pastLvl + pastAtr * 0.4
+heldDn = close < pastLvl and close[1] < pastLvl and close[2] < pastLvl and close[3] < pastLvl and close[4] < pastLvl and close[5] < pastLvl and ta.lowest(low, 6) <= pastLvl - pastAtr * 0.4
+var int brkAll = 0
+var int brkGood = 0
+if barstate.isconfirmed and (pastUp or pastDn) and not na(pastLvl) and not na(pastAtr)
+    brkAll += 1
+    if (pastUp and heldUp) or (pastDn and heldDn)
+        brkGood += 1
+float accuracy = brkAll > 0 ? brkGood * 100.0 / brkAll : na
+
+var table board = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 20))
+if barstate.islast
+    table.cell(board, 0, 0, "Level", text_color=color.white)
+    table.cell(board, 1, 0, na(lvl) ? "none" : str.tostring(lvl, format.mintick), text_color=color.white)
+    table.cell(board, 0, 1, "Touches", text_color=color.white)
+    table.cell(board, 1, 1, str.tostring(lvlTouches), text_color=color.white)
+    table.cell(board, 0, 2, "Side", text_color=color.white)
+    table.cell(board, 1, 2, useHigh ? "highs" : loOk ? "lows" : "none", text_color=color.white)
+    table.cell(board, 0, 3, "Bar", text_color=color.white)
+    table.cell(board, 1, 3, pin ? "PIN" : brk ? "BREAK" : "wait", text_color=pin ? color.orange : brk ? color.lime : color.gray)
+    table.cell(board, 0, 4, "Breaks", text_color=color.white)
+    table.cell(board, 1, 4, str.tostring(brkGood) + "/" + str.tostring(brkAll), text_color=color.white)
+    table.cell(board, 0, 5, "Accuracy", text_color=color.white)
+    table.cell(board, 1, 5, na(accuracy) ? "n/a" : str.tostring(accuracy, "#.0") + "%", text_color=accuracy >= 50 ? color.lime : color.orange)

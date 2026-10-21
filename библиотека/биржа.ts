@@ -13,7 +13,7 @@ export type Режим = "demo" | "live";
 const REST_БАЗЫ = ["https://open-api.bingx.com", "https://open-api.bingx.pro"];
 const WS_РЫНКА = "wss://open-api-swap.bingx.com/swap-market";
 
-const ТАЙМФРЕЙМЫ = new Set(["1m", "5m", "15m", "1h"]);
+const ТАЙМФРЕЙМЫ = new Set(["1m", "5m", "15m", "1h", "4h"]);
 
 export type Свеча = {
   время: number;
@@ -1457,6 +1457,27 @@ async function кругиПосле(режим: Режим, после: number):
     .filter((с): с is СделкаИстории => Boolean(с));
   const порог = Math.max(после, начало) + 15_000;
   return собратьКруги(исполнения, []).filter((к) => к.время > порог);
+}
+
+/** Все бессрочные USDT-контракты, которые биржа сейчас отдаёт в торговлю. */
+export async function списокБессрочныхUsdt(): Promise<string[]> {
+  const [тикерыСырые, контрактыСырые] = await Promise.all([
+    запросПубличный("/openApi/swap/v2/quote/ticker"),
+    запросПубличный("/openApi/swap/v2/quote/contracts"),
+  ]);
+  const активные = new Set(
+    списокИз(контрактыСырые)
+      .filter((к) => {
+        const имя = String(к.symbol ?? "");
+        const валюта = String(к.currency ?? к.assetType ?? "USDT").toUpperCase();
+        const статус = число(к.status, 1) === 1;
+        const открыт = String(к.apiStateOpen ?? "true") !== "false";
+        const неСнят = число(к.offTime) === 0;
+        return статус && открыт && неСнят && валюта === "USDT" && этоUsdtБессрочный(имя);
+      })
+      .map((к) => String(к.symbol))
+  );
+  return [...new Set(списокИз(тикерыСырые).map((т) => String(т.symbol ?? "")).filter((с) => активные.has(с)))].sort();
 }
 
 export async function отобратьРынок(режим: Режим): Promise<{

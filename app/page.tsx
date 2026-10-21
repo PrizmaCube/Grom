@@ -29,6 +29,7 @@ import {
 } from "./автовход";
 import { безСнятых, ордерСнят, наСнятие } from "./ордера-учёт";
 import { войтиГоризонтально, выйтиИзГоризонта } from "./полный-экран";
+import { Бектест } from "./бектест";
 
 const НЕТ_ОРДЕРОВ: ОрдерТерминала[] = [];
 const НЕТ_ПОЗИЦИЙ: ПозицияТерминала[] = [];
@@ -1575,6 +1576,7 @@ export default function Страница() {
   const [плотности, setПлотности] = useState<Record<string, ПлотностьСтакана[]>>({});
   const [каталог, setКаталог] = useState<КаталогПункт[]>([]);
   const [избранные, setИзбранные] = useState<string[]>([]);
+  const [бектестОткрыт, setБектестОткрыт] = useState(false);
   const [внеТопа, setВнеТопа] = useState<Монета | null>(null);
   const тфRef = useRef(тф);
   const полныйRef = useRef<string | null>(null);
@@ -2520,6 +2522,9 @@ export default function Страница() {
               }}
             />
           ) : null}
+          <button type="button" className="терминал-кнопка шапка-авто" onClick={() => setБектестОткрыт(true)}>
+            Бектест
+          </button>
           <История сделки={сделки} грузим={историяГрузим} ошибка={историяОшибка} />
           <button
             type="button"
@@ -2604,6 +2609,7 @@ export default function Страница() {
           />
         ))}
       </section>
+      {бектестОткрыт ? <Бектест каталог={каталог} onЗакрыть={() => setБектестОткрыт(false)} /> : null}
       {полный && монетаТерминала ? (
         <Терминал
           монета={монетаТерминала}
