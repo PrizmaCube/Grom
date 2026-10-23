@@ -115,75 +115,96 @@ button { font: inherit; }
   z-index: 40;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 16px 18px 24px;
-  background: #0b1016;
-  color: #d5dee8;
+  gap: 16px;
+  padding: 20px 22px 28px;
+  background:
+    radial-gradient(900px 280px at 0% -10%, rgba(56, 189, 148, 0.08), transparent 55%),
+    radial-gradient(700px 240px at 100% 0%, rgba(56, 130, 246, 0.08), transparent 50%),
+    #090d12;
+  color: #e7eef6;
   overflow: auto;
 }
-.бектест-шапка { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.бектест-шапка h1 { margin: 0; font-size: 22px; font-weight: 650; }
-.бектест-шапка p { margin: 4px 0 0; color: #8b98a6; font-size: 13px; }
-.бектест-форма { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; }
-.бектест-монета select { min-width: 220px; height: auto; padding: 4px; }
-.бектест-правило {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 10px 14px;
-  margin: 0;
-  padding: 12px;
-  border: 1px solid #1c2733;
-  border-radius: 12px;
+.бектест-шапка { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.бектест-надпись { margin: 0 0 4px; color: #7d8b9a; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; }
+.бектест-шапка h1 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -0.03em; }
+.бектест-шапка p { margin: 6px 0 0; color: #8b98a6; font-size: 13px; }
+.бектест-чипы { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.бектест-чипы span {
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  background: rgba(18, 26, 34, 0.8);
+  color: #d5dee8;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
-.бектест-правило legend { padding: 0 6px; color: #e8eef5; }
-.бектест-правило label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #8b98a6; }
-.бектест-правило input, .бектест-наборы input, .бектест-наборы select {
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid #243140;
-  border-radius: 8px;
-  background: #121a22;
-  color: #e8eef5;
-}
-.бектест-режимы { grid-column: 1 / -1; display: flex; gap: 18px; color: #e8eef5; font-size: 14px; }
-.бектест-режимы label { flex-direction: row; align-items: center; gap: 8px; color: #e8eef5; }
-.бектест-наборы { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.бектест-наборы button {
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid #243140;
-  border-radius: 8px;
+.бектест-закрыть, .бектест-наборы button {
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
   background: #121a22;
   color: #d5dee8;
 }
-.бектест-форма label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #8b98a6; }
-.бектест-форма input,
-.бектест-форма select {
+.бектест-переключатель {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  width: fit-content;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 12px;
+  background: #10161d;
+}
+.бектест-переключатель button {
+  height: 34px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #9aa6b2;
+}
+.бектест-переключатель button[data-on="true"] { background: #16352a; color: #b7f7d4; }
+.бектест-форма { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; }
+.бектест-правило {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px 14px;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 16px;
+  background: rgba(16, 22, 29, 0.72);
+}
+.бектест-правило legend { padding: 0 6px; color: #e8eef5; }
+.бектест-правило label, .бектест-форма label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #8b98a6; }
+.бектест-правило input, .бектест-наборы input, .бектест-наборы select, .бектест-форма input, .бектест-форма select {
   height: 36px;
-  min-width: 180px;
+  min-width: 0;
   padding: 0 10px;
-  border: 1px solid #243140;
-  border-radius: 8px;
-  background: #121a22;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: #0d141c;
   color: #e8eef5;
 }
+.бектест-монета { min-width: 220px; }
+.бектест-наборы { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .бектест-тф { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #8b98a6; }
 .бектест-тф div { display: flex; gap: 6px; }
 .бектест-тф button {
   height: 36px;
   padding: 0 12px;
-  border: 1px solid #243140;
-  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
   background: #121a22;
   color: #c5d0db;
 }
-.бектест-тф button[data-on="true"] { color: #86efac; border-color: #166534; background: #0f2419; }
+.бектест-тф button[data-on="true"] { color: #b7f7d4; border-color: #166534; background: #123024; }
 .бектест-пуск {
   height: 36px;
   padding: 0 16px;
   border: 0;
-  border-radius: 8px;
-  background: #1d4ed8;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #3b82f6, #1d4ed8);
   color: white;
   font-weight: 650;
 }
@@ -191,33 +212,65 @@ button { font: inherit; }
 .бектест-ошибка { margin: 0; color: #fca5a5; }
 .бектест-график {
   height: 52vh;
-  min-height: 320px;
-  border: 1px solid #1c2733;
-  border-radius: 12px;
+  min-height: 340px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 16px;
   position: relative;
+  overflow: hidden;
+  background: #0c1218;
 }
-.бектест-график[data-пусто="true"] { display: grid; place-items: center; color: #8b98a6; }
-.бектест-стат { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.бектест-стат article {
+.бектест-холст { position: absolute; inset: 0; }
+.бектест-график-имя {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  left: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(9, 13, 18, 0.72);
+  color: #d5dee8;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+.бектест-пусто {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  background: rgba(9, 13, 18, 0.72);
+  color: #9aa6b2;
+}
+.бектест-стат, .бектест-топ { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.бектест-стат article, .бектест-итог, .бектест-монета-карта {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 12px 14px;
-  border: 1px solid #1c2733;
-  border-radius: 12px;
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 16px;
   background: #101820;
+  text-align: left;
 }
-.бектест-стат em { font-style: normal; color: #8b98a6; font-size: 12px; }
-.бектест-стат b { font-size: 22px; font-variant-numeric: tabular-nums; }
-.бектест-стат span, .бектест-стат p { color: #aeb8c2; font-size: 13px; }
+.бектест-итог { grid-column: 1 / -1; background: linear-gradient(180deg, #132033, #101820); }
+.бектест-стат em, .бектест-итог em { font-style: normal; color: #8b98a6; font-size: 12px; }
+.бектест-стат b, .бектест-итог b, .бектест-монета-карта b { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
+.бектест-стат span, .бектест-стат p, .бектест-итог span, .бектест-монета-карта span { color: #aeb8c2; font-size: 13px; }
 .бектест-стат p { grid-column: 1 / -1; margin: 0; }
+.бектест-монеты { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.бектест-монета-карта { cursor: pointer; }
+.бектест-монета-карта strong { color: #e7eef6; font-size: 14px; }
+.бектест-монета-карта b { font-size: 22px; }
+.бектест-монета-карта[data-выбран="true"] { border-color: #166534; }
+.бектест-подсказка { grid-column: 1 / -1; margin: 0; color: #8b98a6; }
 .бектест-сделки { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; }
 .бектест-сделки-шапка { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .бектест-сделки-шапка button {
   height: 34px;
   padding: 0 14px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: #1d4ed8;
   color: white;
   font-weight: 650;
@@ -229,13 +282,13 @@ button { font: inherit; }
   gap: 10px 14px;
   align-items: center;
   padding: 8px 10px;
-  border: 1px solid #1c2733;
-  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
   background: #0d141c;
 }
 .бектест-сделка-лишняя { border-color: #7f1d1d; background: #1a1012; }
 @media (max-width: 800px) {
-  .бектест-стат { grid-template-columns: 1fr; }
+  .бектест-стат, .бектест-топ { grid-template-columns: 1fr; }
 }
 /* Панели истории и избранного открываются под шапкой любой высоты. */
 .шапка-экрана .история-меню { position: static; }

@@ -73,6 +73,10 @@ export async function GET(запрос: NextRequest) {
       закол: запрос.nextUrl.searchParams.get("закол") !== "0",
     });
     const окно = бары.slice(показОт);
+    const кратко = запрос.nextUrl.searchParams.get("кратко") === "1";
+    if (кратко) {
+      return NextResponse.json({ символ, таймфрейм, часы, статистика: итог.статистика });
+    }
     return NextResponse.json({
       символ,
       таймфрейм,

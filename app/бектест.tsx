@@ -58,25 +58,32 @@ type Ответ = {
   статистика: Статистика;
 };
 
-const КЛЮЧ_НАБОРОВ = "digash-бектест-наборы";
-const КЛЮЧ_ПРАВИЛА = "digash-бектест-правило-2";
+type Кратко = {
+  ошибка?: string;
+  символ: string;
+  статистика?: Статистика;
+};
 
-const ПОЛЯ: { ключ: keyof ПравилоПробоя; подпись: string; шаг: number; мин: number; макс: number; группа: "уровень" | "пробой" | "закол" }[] = [
-  { ключ: "окно", подпись: "Край за сколько баров", шаг: 1, мин: 40, макс: 200, группа: "пробой" },
-  { ключ: "телоПроцент", подпись: "Тело свечи, % цены", шаг: 0.05, мин: 0.2, макс: 3, группа: "пробой" },
-  { ключ: "телоAtr", подпись: "Тело свечи, ATR", шаг: 0.1, мин: 0.15, макс: 4, группа: "пробой" },
-  { ключ: "отрывПроцент", подпись: "Закрытие за краем, %", шаг: 0.05, мин: 0.05, макс: 1, группа: "пробой" },
-  { ключ: "ходПроцент", подпись: "Ход за краем, %", шаг: 0.1, мин: 0.3, макс: 5, группа: "пробой" },
-  { ключ: "ходОкно", подпись: "Свечей на этот ход", шаг: 1, мин: 6, макс: 120, группа: "пробой" },
-  { ключ: "вершин", подпись: "Свечей сбоку от вершины", шаг: 1, мин: 2, макс: 10, группа: "закол" },
-  { ключ: "касаний", подпись: "Минимум касаний", шаг: 1, мин: 2, макс: 8, группа: "закол" },
-  { ключ: "допускAtr", подпись: "Допуск касания, ATR", шаг: 0.01, мин: 0.1, макс: 0.8, группа: "закол" },
-  { ключ: "растяжение", подпись: "Касания растянуты на, баров", шаг: 1, мин: 6, макс: 80, группа: "закол" },
-  { ключ: "дистанцияAtr", подпись: "Полка не дальше, ATR", шаг: 0.1, мин: 0.4, макс: 4, группа: "закол" },
-  { ключ: "подход", подпись: "Свечей подхода с одной стороны", шаг: 1, мин: 1, макс: 8, группа: "закол" },
-  { ключ: "закрытиеAtr", подпись: "Закрытие за полкой, ATR", шаг: 0.05, мин: 0.05, макс: 1, группа: "закол" },
-  { ключ: "удержание", подпись: "Свечей у закола", шаг: 1, мин: 2, макс: 24, группа: "закол" },
-  { ключ: "проколAtr", подпись: "Фитиль за уровнем, ATR", шаг: 0.01, мин: 0.02, макс: 1, группа: "закол" },
+type СтрокаТопа = {
+  символ: string;
+  пробоев: number;
+  верных: number;
+  точность: number | null;
+  лонгов: number;
+  шортов: number;
+  ошибка?: string;
+};
+
+const КЛЮЧ_НАБОРОВ = "digash-бектест-наборы";
+const КЛЮЧ_ПРАВИЛА = "digash-бектест-правило-3";
+
+const ПОЛЯ: { ключ: keyof ПравилоПробоя; подпись: string; шаг: number; мин: number; макс: number }[] = [
+  { ключ: "окно", подпись: "Край, баров", шаг: 1, мин: 40, макс: 200 },
+  { ключ: "телоAtr", подпись: "Тело, ATR", шаг: 0.1, мин: 0.15, макс: 8 },
+  { ключ: "телоПроцент", подпись: "Тело, % цены", шаг: 0.05, мин: 0.2, макс: 3 },
+  { ключ: "отрывПроцент", подпись: "Закрытие за краем, %", шаг: 0.05, мин: 0.05, макс: 1 },
+  { ключ: "ходПроцент", подпись: "Ход дальше, %", шаг: 0.1, мин: 0.3, макс: 5 },
+  { ключ: "ходОкно", подпись: "Свечей на ход", шаг: 1, мин: 6, макс: 120 },
 ];
 
 const ТАЙМФРЕЙМЫ = ["1m", "5m", "15m", "1h", "4h"] as const;
@@ -99,6 +106,25 @@ function процент(значение: number | null): string {
 function времяТекста(время: number): string {
   const мс = время > 10_000_000_000 ? время : время * 1000;
   return new Date(мс).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+function свечиГрафика(свечи: СвечаОтвета[]) {
+  const виденные = new Set<number>();
+  const точки = [];
+  for (const с of свечи) {
+    const time = секунды(с.время);
+    if (виденные.has(time)) continue;
+    виденные.add(time);
+    точки.push({
+      time: time as import("lightweight-charts").UTCTimestamp,
+      open: с.открытие,
+      high: с.максимум,
+      low: с.минимум,
+      close: с.закрытие,
+    });
+  }
+  точки.sort((а, б) => а.time - б.time);
+  return точки;
 }
 
 type Набор = { имя: string; правило: ПравилоПробоя };
@@ -124,16 +150,18 @@ function читатьНаборы(): Набор[] {
 
 export function Бектест({ каталог, onЗакрыть }: { каталог: Пункт[]; onЗакрыть: () => void }) {
   const [запрос, setЗапрос] = useState("");
-  const [символ, setСимвол] = useState("BTC-USDT");
+  const [символ, setСимвол] = useState(каталог.find((м) => м.символ !== "BTC-USDT")?.символ || каталог[0]?.символ || "ETH-USDT");
   const [символы, setСимволы] = useState<string[]>([]);
   const [таймфрейм, setТаймфрейм] = useState<(typeof ТАЙМФРЕЙМЫ)[number]>("1m");
   const [часы, setЧасы] = useState(24);
   const [правило, setПравило] = useState<ПравилоПробоя>(ПРАВИЛО_ПО_УМОЛЧАНИЮ);
   const [наборы, setНаборы] = useState<Набор[]>([]);
   const [имяНабора, setИмяНабора] = useState("");
-  const [искатьПробой, setИскатьПробой] = useState(true);
-  const [искатьЗакол, setИскатьЗакол] = useState(true);
+  const [вид, setВид] = useState<"монета" | "топ">("монета");
   const [грузим, setГрузим] = useState(false);
+  const [грузимТоп, setГрузимТоп] = useState(false);
+  const [прогрессТопа, setПрогрессТопа] = useState("");
+  const [топ, setТоп] = useState<СтрокаТопа[]>([]);
   const [ошибка, setОшибка] = useState("");
   const [ответ, setОтвет] = useState<Ответ | null>(null);
   const [лишние, setЛишние] = useState<number[]>([]);
@@ -141,9 +169,14 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
   const [отчёт, setОтчёт] = useState("");
   const холст = useRef<HTMLDivElement>(null);
   const файл = useRef<HTMLInputElement>(null);
+  const правилоСсылка = useRef(правило);
+  const номерЗапроса = useRef(0);
+  правилоСсылка.current = правило;
 
   useEffect(() => {
-    setПравило(читатьПравило());
+    const свежее = читатьПравило();
+    setПравило(свежее);
+    window.localStorage.setItem(КЛЮЧ_ПРАВИЛА, JSON.stringify(свежее));
     setНаборы(читатьНаборы());
     void (async () => {
       try {
@@ -160,17 +193,88 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
     const база = символы.length ? символы : каталог.map((м) => м.символ);
     const уникальные = [...new Set(база)].sort();
     const текст = запрос.trim().toUpperCase();
-    return текст ? уникальные.filter((с) => с.includes(текст)) : уникальные;
-  }, [каталог, символы, запрос]);
+    const найденные = текст ? уникальные.filter((с) => с.includes(текст)) : уникальные;
+    return найденные.includes(символ) ? найденные : [символ, ...найденные];
+  }, [каталог, символы, запрос, символ]);
 
   const сделки = useMemo(
     () => (ответ?.отметки ?? []).filter((м) => м.вид === "пробой").map((м, i) => ({ ...м, номер: i + 1 })),
     [ответ]
   );
 
+  const итогТопа = useMemo(() => {
+    const живые = топ.filter((м) => !м.ошибка);
+    const пробоев = живые.reduce((с, м) => с + м.пробоев, 0);
+    const верных = живые.reduce((с, м) => с + м.верных, 0);
+    return {
+      пробоев,
+      верных,
+      точность: пробоев ? (верных / пробоев) * 100 : null,
+      лонгов: живые.reduce((с, м) => с + м.лонгов, 0),
+      шортов: живые.reduce((с, м) => с + м.шортов, 0),
+    };
+  }, [топ]);
+
+  function параметрыЗапроса(выбран: string, кратко: boolean) {
+    const правилоСейчас = правилоСсылка.current;
+    const п = new URLSearchParams({
+      символ: выбран,
+      таймфрейм,
+      часы: String(часы),
+      окно: String(правилоСейчас.окно),
+      тело: String(правилоСейчас.телоAtr),
+      телоПроцент: String(правилоСейчас.телоПроцент),
+      отрыв: String(правилоСейчас.отрывПроцент),
+      ход: String(правилоСейчас.ходПроцент),
+      ходОкно: String(правилоСейчас.ходОкно),
+      пробой: "1",
+      закол: "0",
+    });
+    if (кратко) п.set("кратко", "1");
+    return п;
+  }
+
+  async function провести(явный?: string) {
+    const выбран = (явный ?? символ).trim().toUpperCase();
+    if (!/^[A-Z0-9]{2,15}-USDT$/.test(выбран)) {
+      setОшибка("Выберите монету из списка");
+      return;
+    }
+    const номер = ++номерЗапроса.current;
+    setГрузим(true);
+    setОшибка("");
+    setОтвет(null);
+    try {
+      const r = await fetch(`/api/backtest?${параметрыЗапроса(выбран, false)}`, { cache: "no-store" });
+      const json = (await r.json()) as Ответ;
+      if (номер !== номерЗапроса.current) return;
+      if (!r.ok || json.ошибка || json.символ !== выбран) {
+        setОшибка(json.ошибка || "Свечи этой монеты не загрузились");
+        return;
+      }
+      setОтвет(json);
+      setЛишние([]);
+      setОтчёт("");
+    } catch (e) {
+      if (номер !== номерЗапроса.current) return;
+      setОшибка(e instanceof Error ? e.message : "Нет связи с сервером");
+    } finally {
+      if (номер === номерЗапроса.current) setГрузим(false);
+    }
+  }
+
+  const провестиСсылка = useRef(провести);
+  провестиСсылка.current = провести;
+
   useEffect(() => {
-    if (!ответ || !холст.current) return;
+    if (вид !== "монета") return;
+    void провестиСсылка.current(символ);
+  }, [символ, таймфрейм, часы, вид]);
+
+  useEffect(() => {
+    if (!ответ || ответ.символ !== символ || !холст.current) return;
     const узел = холст.current;
+    const снимок = ответ;
     let снято = false;
     let chart: { remove: () => void } | null = null;
     void (async () => {
@@ -192,100 +296,89 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
         timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
       });
       chart = график;
-      const свечи = график.addSeries(CandlestickSeries, {
-        upColor: "#26a69a",
-        downColor: "#ef5350",
-        borderUpColor: "#26a69a",
-        borderDownColor: "#ef5350",
-        wickUpColor: "#26a69a",
-        wickDownColor: "#ef5350",
+      const ряд = график.addSeries(CandlestickSeries, {
+        upColor: "#3dd68c",
+        downColor: "#ff5d73",
+        borderUpColor: "#3dd68c",
+        borderDownColor: "#ff5d73",
+        wickUpColor: "#3dd68c",
+        wickDownColor: "#ff5d73",
       });
-      свечи.setData(
-        ответ.свечи.map((с) => ({
-          time: секунды(с.время) as import("lightweight-charts").UTCTimestamp,
-          open: с.открытие,
-          high: с.максимум,
-          low: с.минимум,
-          close: с.закрытие,
-        }))
-      );
-      const линия = график.addSeries(LineSeries, { color: "#64b5f6", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+      ряд.setData(свечиГрафика(снимок.свечи));
+      const линия = график.addSeries(LineSeries, { color: "#7dd3fc", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+      const уровниВидены = new Set<number>();
       линия.setData(
-        ответ.уровни.map((у) => ({
-          time: секунды(у.время) as import("lightweight-charts").UTCTimestamp,
-          value: у.цена,
-        }))
+        снимок.уровни
+          .map((у) => ({ time: секунды(у.время) as import("lightweight-charts").UTCTimestamp, value: у.цена }))
+          .filter((у) => (уровниВидены.has(у.time) ? false : (уровниВидены.add(у.time), true)))
+          .sort((а, б) => а.time - б.time)
       );
-      const метки = [...ответ.отметки]
-        .sort((а, б) => а.время - б.время)
-        .map((м) => ({
-          time: секунды(м.время) as import("lightweight-charts").UTCTimestamp,
-          position: (м.вверх ? "belowBar" : "aboveBar") as "belowBar" | "aboveBar",
-          shape: (м.вид === "закол" ? "circle" : м.вверх ? "arrowUp" : "arrowDown") as "circle" | "arrowUp" | "arrowDown",
-          color: м.вид === "закол" ? "#fb923c" : м.верен ? "#86efac" : "#fca5a5",
-          text: м.вид === "пробой" ? String(сделки.find((сд) => сд.время === м.время)?.номер ?? "") : "",
-        }));
-      createSeriesMarkers(свечи, метки);
+      createSeriesMarkers(
+        ряд,
+        [...снимок.отметки]
+          .filter((м) => м.вид === "пробой")
+          .sort((а, б) => а.время - б.время)
+          .map((м) => ({
+            time: секунды(м.время) as import("lightweight-charts").UTCTimestamp,
+            position: (м.вверх ? "belowBar" : "aboveBar") as "belowBar" | "aboveBar",
+            shape: (м.вверх ? "arrowUp" : "arrowDown") as "arrowUp" | "arrowDown",
+            color: м.верен ? "#86efac" : "#fca5a5",
+            text: String(сделки.find((сд) => сд.время === м.время)?.номер ?? ""),
+          }))
+      );
       график.timeScale().fitContent();
     })();
     return () => {
       снято = true;
       chart?.remove();
     };
-  }, [ответ, сделки]);
+  }, [ответ, символ, сделки]);
 
-  async function провести() {
-    const выбран = символ.trim().toUpperCase();
-    if (!/^[A-Z0-9]{2,15}-USDT$/.test(выбран)) {
-      setОшибка("Выберите монету из списка, например BTC-USDT");
-      return;
-    }
-    setГрузим(true);
+  async function провестиТоп() {
+    setГрузимТоп(true);
     setОшибка("");
-    const п = new URLSearchParams({
-      символ: выбран,
-      таймфрейм,
-      часы: String(часы),
-      вершин: String(правило.вершин),
-      окно: String(правило.окно),
-      касаний: String(правило.касаний),
-      допуск: String(правило.допускAtr),
-      растяжение: String(правило.растяжение),
-      дистанция: String(правило.дистанцияAtr),
-      прокол: String(правило.проколAtr),
-      тело: String(правило.телоAtr),
-      телоПроцент: String(правило.телоПроцент),
-      отрыв: String(правило.отрывПроцент),
-      закрытие: String(правило.закрытиеAtr),
-      удержание: String(правило.удержание),
-      ход: String(правило.ходПроцент),
-      ходОкно: String(правило.ходОкно),
-      подход: String(правило.подход),
-      пробой: искатьПробой ? "1" : "0",
-      закол: искатьЗакол ? "1" : "0",
-    });
+    setТоп([]);
+    setПрогрессТопа("Беру текущий топ…");
     try {
-      const r = await fetch(`/api/backtest?${п}`, { cache: "no-store" });
-      const json = (await r.json()) as Ответ;
-      if (!r.ok || json.ошибка) {
-        setОтвет(null);
-        setОшибка(json.ошибка || "Бектест не посчитался");
-        return;
+      const рынок = await fetch("/api/rynok", { cache: "no-store" });
+      const json = (await рынок.json()) as { монеты?: { символ: string }[]; ошибка?: string };
+      const имена = (json.монеты ?? []).map((м) => м.символ).filter((с) => /^[A-Z0-9]{2,15}-USDT$/.test(с)).slice(0, 9);
+      if (!имена.length) throw new Error(json.ошибка || "Топ сейчас пуст");
+      const ряды: СтрокаТопа[] = [];
+      for (let i = 0; i < имена.length; i += 1) {
+        const имя = имена[i];
+        setПрогрессТопа(`${i + 1} / ${имена.length} · ${имя.replace("-USDT", "")}`);
+        try {
+          const r = await fetch(`/api/backtest?${параметрыЗапроса(имя, true)}`, { cache: "no-store" });
+          const ответМонеты = (await r.json()) as Кратко;
+          const стат = ответМонеты.статистика;
+          ряды.push({
+            символ: имя,
+            пробоев: стат?.пробоев ?? 0,
+            верных: стат?.верныхПробоев ?? 0,
+            точность: стат?.точностьПробоя ?? null,
+            лонгов: стат?.лонгов ?? 0,
+            шортов: стат?.шортов ?? 0,
+            ошибка: ответМонеты.ошибка,
+          });
+        } catch (e) {
+          ряды.push({ символ: имя, пробоев: 0, верных: 0, точность: null, лонгов: 0, шортов: 0, ошибка: e instanceof Error ? e.message : "нет свечей" });
+        }
+        setТоп([...ряды]);
       }
-      setОтвет(json);
-      setЛишние([]);
-      setОтчёт("");
+      setПрогрессТопа("");
     } catch (e) {
-      setОтвет(null);
-      setОшибка(e instanceof Error ? e.message : "Нет связи с сервером");
+      setОшибка(e instanceof Error ? e.message : "Топ не посчитался");
+      setПрогрессТопа("");
     } finally {
-      setГрузим(false);
+      setГрузимТоп(false);
     }
   }
 
   function запомнить(следующее: ПравилоПробоя) {
     const чистое = нормализоватьПравило(следующее);
     setПравило(чистое);
+    правилоСсылка.current = чистое;
     window.localStorage.setItem(КЛЮЧ_ПРАВИЛА, JSON.stringify(чистое));
   }
 
@@ -322,7 +415,7 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
   }
 
   function применить(бары: БарБектеста[], показОт: number, следующее: ПравилоПробоя) {
-    const итог = прогнатьБектест(бары, показОт, следующее, { пробой: искатьПробой, закол: искатьЗакол });
+    const итог = прогнатьБектест(бары, показОт, следующее, { пробой: true, закол: false });
     const окно = бары.slice(показОт);
     setОтвет((было) =>
       было
@@ -339,7 +432,7 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
   }
 
   async function оптимизировать() {
-    if (!ответ?.бары?.length) return;
+    if (!ответ?.бары?.length || ответ.символ !== символ) return;
     if (!лишние.length) {
       setОшибка("Отметьте сделки, которые не являются пробоем");
       return;
@@ -352,8 +445,7 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
     let лучшая = оценкаОтбора(ответ.бары, ответ.показОт, правило, оставить, лишние);
     for (let i = 0; i < сетка.length; i += 1) {
       const оценка = оценкаОтбора(ответ.бары, ответ.показОт, сетка[i], оставить, лишние);
-      const лучше =
-        оценка.очки > лучшая.очки || (оценка.очки === лучшая.очки && оценка.пробоев < лучшая.пробоев);
+      const лучше = оценка.очки > лучшая.очки || (оценка.очки === лучшая.очки && оценка.пробоев < лучшая.пробоев);
       if (лучше) {
         лучшая = оценка;
         лучшее = сетка[i];
@@ -363,81 +455,124 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
     применить(ответ.бары, ответ.показОт, лучшее);
     setЛишние([]);
     setОтчёт(
-      `Убрано лишних ${лучшая.убрано} из ${лучшая.лишнихБыло}. Нужные пробои оставлены: ${лучшая.оставлено} из ${лучшая.нужно}. Новых меток: ${лучшая.новых}. Тело ${правило.телоAtr} → ${лучшее.телоAtr} ATR, закрытие ${правило.закрытиеAtr} → ${лучшее.закрытиеAtr} ATR.`
+      `Убрано лишних ${лучшая.убрано} из ${лучшая.лишнихБыло}. Нужные пробои: ${лучшая.оставлено} из ${лучшая.нужно}. Тело ${правило.телоAtr} → ${лучшее.телоAtr} ATR, ${правило.телоПроцент} → ${лучшее.телоПроцент}% цены.`
     );
     setОптимизирую(false);
   }
 
-  const с = ответ?.статистика;
+  const с = ответ && ответ.символ === символ ? ответ.статистика : null;
+  const имяМонеты = (ответ?.символ === символ ? ответ.символ : символ).replace("-USDT", "");
 
   return (
     <section className="бектест">
       <header className="бектест-шапка">
         <div>
-          <h1>Бектест</h1>
-          <p>Пробой и закол на истории BingX. Сделки на счёт не отправляются.</p>
+          <p className="бектест-надпись">Digash · история</p>
+          <h1>Бектест пробоя</h1>
+          <p>Последний конфиг живого входа. Ордера на счёт не отправляются.</p>
         </div>
-        <button type="button" className="терминал-кнопка" onClick={onЗакрыть}>
+        <div className="бектест-чипы" aria-label="текущий конфиг">
+          <span>край {правило.окно}</span>
+          <span>тело {правило.телоAtr} ATR</span>
+          <span>тело {правило.телоПроцент}%</span>
+          <span>за краем {правило.отрывПроцент}%</span>
+          <span>ход {правило.ходПроцент}% / {правило.ходОкно}</span>
+        </div>
+        <button type="button" className="бектест-закрыть" onClick={onЗакрыть}>
           К сетке
         </button>
       </header>
 
-      <form
-        className="бектест-форма"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void провести();
-        }}
-      >
-        <label className="бектест-монета">
-          Инструмент · {символы.length || список.length} на бирже
-          <input value={запрос} placeholder="поиск, например DOGE" onChange={(e) => setЗапрос(e.target.value.toUpperCase())} />
-          <select value={символ} onChange={(e) => setСимвол(e.target.value)} size={6}>
-            {список.map((имя) => (
-              <option key={имя} value={имя}>
-                {имя}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="бектест-тф">
-          <span>Таймфрейм</span>
-          <div>
-            {ТАЙМФРЕЙМЫ.map((тф) => (
-              <button key={тф} type="button" data-on={таймфрейм === тф} onClick={() => setТаймфрейм(тф)}>
-                {тф}
-              </button>
-            ))}
-          </div>
-        </div>
-        <label>
-          Период
-          <select value={часы} onChange={(e) => setЧасы(Number(e.target.value))}>
-            {ПЕРИОДЫ.map((п) => (
-              <option key={п.часы} value={п.часы}>
-                {п.подпись}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="submit" className="бектест-пуск" disabled={грузим}>
-          {грузим ? "Считаю…" : "Провести бектест"}
+      <div className="бектест-переключатель" role="tablist">
+        <button type="button" data-on={вид === "монета"} onClick={() => setВид("монета")}>
+          Одна монета
         </button>
-      </form>
+        <button type="button" data-on={вид === "топ"} onClick={() => setВид("топ")}>
+          Топ 9
+        </button>
+      </div>
+
+      {вид === "монета" ? (
+        <form
+          className="бектест-форма"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void провести();
+          }}
+        >
+          <label className="бектест-монета">
+            Инструмент
+            <input value={запрос} placeholder="Поиск, например AGT" onChange={(e) => setЗапрос(e.target.value.toUpperCase())} />
+            <select
+              value={символ}
+              aria-label="инструмент бектеста"
+              onChange={(e) => {
+                setСимвол(e.target.value);
+                setВид("монета");
+              }}
+            >
+              {список.map((имя) => (
+                <option key={имя} value={имя}>
+                  {имя.replace("-USDT", "")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="бектест-тф">
+            <span>Таймфрейм</span>
+            <div>
+              {ТАЙМФРЕЙМЫ.map((тф) => (
+                <button key={тф} type="button" data-on={таймфрейм === тф} onClick={() => setТаймфрейм(тф)}>
+                  {тф}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label>
+            Период
+            <select value={часы} onChange={(e) => setЧасы(Number(e.target.value))}>
+              {ПЕРИОДЫ.map((п) => (
+                <option key={п.часы} value={п.часы}>
+                  {п.подпись}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className="бектест-пуск" disabled={грузим}>
+            {грузим ? `Свечи ${имяМонеты}…` : "Обновить"}
+          </button>
+        </form>
+      ) : (
+        <div className="бектест-форма">
+          <div className="бектест-тф">
+            <span>Таймфрейм</span>
+            <div>
+              {ТАЙМФРЕЙМЫ.map((тф) => (
+                <button key={тф} type="button" data-on={таймфрейм === тф} onClick={() => setТаймфрейм(тф)}>
+                  {тф}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label>
+            Период
+            <select value={часы} onChange={(e) => setЧасы(Number(e.target.value))}>
+              {ПЕРИОДЫ.map((п) => (
+                <option key={п.часы} value={п.часы}>
+                  {п.подпись}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="бектест-пуск" disabled={грузимТоп} onClick={() => void провестиТоп()}>
+            {грузимТоп ? прогрессТопа || "Считаю топ…" : "Прогнать топ 9"}
+          </button>
+        </div>
+      )}
 
       <fieldset className="бектест-правило">
-        <legend>Определение</legend>
-        <div className="бектест-режимы">
-          <label>
-            <input type="checkbox" checked={искатьПробой} onChange={(e) => setИскатьПробой(e.target.checked)} />
-            Пробой
-          </label>
-          <label>
-            <input type="checkbox" checked={искатьЗакол} onChange={(e) => setИскатьЗакол(e.target.checked)} />
-            Закол
-          </label>
-        </div>
-        {ПОЛЯ.filter((поле) => поле.группа === "уровень" || (поле.группа === "пробой" && искатьПробой) || (поле.группа === "закол" && искатьЗакол)).map((поле) => (
+        <legend>Конфиг пробоя</legend>
+        {ПОЛЯ.map((поле) => (
           <label key={поле.ключ}>
             {поле.подпись}
             <input
@@ -455,7 +590,7 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
           </label>
         ))}
         <div className="бектест-наборы">
-          <input value={имяНабора} placeholder="имя настройки" onChange={(e) => setИмяНабора(e.target.value)} />
+          <input value={имяНабора} placeholder="Имя настройки" onChange={(e) => setИмяНабора(e.target.value)} />
           <button type="button" onClick={сохранитьНабор}>
             Сохранить
           </button>
@@ -463,10 +598,10 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
             Скачать
           </button>
           <button type="button" onClick={() => файл.current?.click()}>
-            Открыть файл
+            Открыть
           </button>
           <button type="button" onClick={() => запомнить(ПРАВИЛО_ПО_УМОЛЧАНИЮ)}>
-            Сбросить
+            Последний конфиг
           </button>
           <input
             ref={файл}
@@ -502,69 +637,100 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
 
       {ошибка ? <p className="бектест-ошибка">{ошибка}</p> : null}
 
-      <div className="бектест-график" ref={холст} data-пусто={ответ ? "false" : "true"}>
-        {ответ ? null : <span>Выберите монету и нажмите «Провести бектест»</span>}
-      </div>
-
-      {с ? (
-        <div className="бектест-стат">
-          {искатьПробой ? (
-            <article>
-              <em>Точность пробоя</em>
-              <b className={с.точностьПробоя != null && с.точностьПробоя >= 50 ? "text-emerald-400" : "text-amber-300"}>{процент(с.точностьПробоя)}</b>
-              <span>
-                удержались {с.верныхПробоев} из {с.пробоев}
-              </span>
-            </article>
-          ) : null}
-          {искатьЗакол ? (
-            <article>
-              <em>Точность закола</em>
-              <b>{процент(с.точностьЗакола)}</b>
-              <span>
-                отскочили {с.верныхЗаколов} из {с.заколов}
-              </span>
-            </article>
-          ) : null}
-          <article>
-            <em>Входы</em>
-            <b>
-              {с.лонгов} лонг · {с.шортов} шорт
-            </b>
-            <span>свечей на графике {с.свечей}</span>
+      {вид === "топ" ? (
+        <div className="бектест-топ">
+          <article className="бектест-итог">
+            <em>Топ 9 вместе</em>
+            <b className={итогТопа.точность != null && итогТопа.точность >= 50 ? "text-emerald-400" : ""}>{процент(итогТопа.точность)}</b>
+            <span>
+              {итогТопа.верных} из {итогТопа.пробоев} · {итогТопа.лонгов} лонг · {итогТопа.шортов} шорт
+            </span>
           </article>
-          <p>{с.пояснение} Номер на графике — номер сделки в списке. Зелёный — цена ушла за уровень ещё на заданный процент. Красный — только пересечение. Оранжевый круг — закол.</p>
-          {отчёт ? <p>{отчёт}</p> : null}
-          {искатьПробой && сделки.length ? (
-            <div className="бектест-сделки">
-              <div className="бектест-сделки-шапка">
-                <b>Сделки</b>
-                <button type="button" onClick={() => void оптимизировать()} disabled={оптимизирую || !лишние.length}>
-                  {оптимизирую ? "Подбираю порог…" : `Оптимизировать${лишние.length ? ` · лишних ${лишние.length}` : ""}`}
+          <div className="бектест-монеты">
+            {топ.length ? (
+              топ.map((м) => (
+                <button
+                  key={м.символ}
+                  type="button"
+                  className="бектест-монета-карта"
+                  data-выбран={м.символ === символ}
+                  onClick={() => {
+                    setСимвол(м.символ);
+                    setВид("монета");
+                  }}
+                >
+                  <strong>{м.символ.replace("-USDT", "")}</strong>
+                  <b className={м.точность != null && м.точность >= 50 ? "text-emerald-400" : "text-amber-300"}>{м.ошибка ? "—" : процент(м.точность)}</b>
+                  <span>{м.ошибка || `${м.верных} / ${м.пробоев} · ${м.лонгов}L ${м.шортов}S`}</span>
                 </button>
-              </div>
-              <p>Отметьте сделки, которые не являются пробоем. Нужные оставьте без галочки.</p>
-              {сделки.map((сд) => (
-                <label key={сд.время} className={лишние.includes(сд.время) ? "бектест-сделка бектест-сделка-лишняя" : "бектест-сделка"}>
-                  <input
-                    type="checkbox"
-                    checked={лишние.includes(сд.время)}
-                    onChange={(e) =>
-                      setЛишние((было) => (e.target.checked ? [...было, сд.время] : было.filter((t) => t !== сд.время)))
-                    }
-                  />
-                  <span className={сд.верен ? "text-emerald-400" : "text-rose-300"}>№{сд.номер}</span>
-                  <span>{сд.вверх ? "лонг" : "шорт"}</span>
-                  <span>{времяТекста(сд.время)}</span>
-                  <span>тело {сд.телоAtr.toFixed(2)} ATR</span>
-                  <span>за уровнем {сд.заУровнемAtr.toFixed(2)} ATR</span>
-                  <span>ход {сд.ходПроцент.toFixed(2)}%</span>
-                  <span>{сд.верен ? `есть ${правило.ходПроцент}%` : `нет ${правило.ходПроцент}%`}</span>
-                </label>
-              ))}
+              ))
+            ) : (
+              <p className="бектест-подсказка">{грузимТоп ? прогрессТопа || "Считаю…" : "Нажмите «Прогнать топ 9» — разбор по каждой монете и общий итог."}</p>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {вид === "монета" ? (
+        <>
+          <div className="бектест-график">
+            <div ref={холст} className="бектест-холст" />
+            <div className="бектест-график-имя">{имяМонеты} · {таймфрейм}</div>
+            {грузим || !с ? <div className="бектест-пусто">{грузим ? `Загружаю свечи ${имяМонеты}…` : "Выберите монету"}</div> : null}
+          </div>
+
+          {с ? (
+            <div className="бектест-стат">
+              <article>
+                <em>Винрейт пробоя</em>
+                <b className={с.точностьПробоя != null && с.точностьПробоя >= 50 ? "text-emerald-400" : "text-amber-300"}>{процент(с.точностьПробоя)}</b>
+                <span>
+                  {с.верныхПробоев} из {с.пробоев}
+                </span>
+              </article>
+              <article>
+                <em>Сделки</em>
+                <b>{с.пробоев}</b>
+                <span>
+                  {с.лонгов} лонг · {с.шортов} шорт
+                </span>
+              </article>
+              <article>
+                <em>Свечи</em>
+                <b>{с.свечей}</b>
+                <span>{имяМонеты} на графике</span>
+              </article>
+              <p>{с.пояснение} Зелёная стрелка — цена ушла ещё на заданный процент. Красная — закрытие за край без этого хода.</p>
+              {отчёт ? <p>{отчёт}</p> : null}
+              {сделки.length ? (
+                <div className="бектест-сделки">
+                  <div className="бектест-сделки-шапка">
+                    <b>Сделки {имяМонеты}</b>
+                    <button type="button" onClick={() => void оптимизировать()} disabled={оптимизирую || !лишние.length}>
+                      {оптимизирую ? "Подбираю порог…" : `Оптимизировать${лишние.length ? ` · лишних ${лишние.length}` : ""}`}
+                    </button>
+                  </div>
+                  <p>Отметьте сделки, которые не являются пробоем. Нужные оставьте без галочки.</p>
+                  {сделки.map((сд) => (
+                    <label key={`${сд.время}-${сд.номер}`} className={лишние.includes(сд.время) ? "бектест-сделка бектест-сделка-лишняя" : "бектест-сделка"}>
+                      <input
+                        type="checkbox"
+                        checked={лишние.includes(сд.время)}
+                        onChange={(e) => setЛишние((было) => (e.target.checked ? [...было, сд.время] : было.filter((t) => t !== сд.время)))}
+                      />
+                      <span className={сд.верен ? "text-emerald-400" : "text-rose-300"}>№{сд.номер}</span>
+                      <span>{сд.вверх ? "лонг" : "шорт"}</span>
+                      <span>{времяТекста(сд.время)}</span>
+                      <span>тело {сд.телоAtr.toFixed(2)} ATR</span>
+                      <span>ход {сд.ходПроцент.toFixed(2)}%</span>
+                      <span>{сд.верен ? `есть ${правило.ходПроцент}%` : `нет ${правило.ходПроцент}%`}</span>
+                    </label>
+                  ))}
+                </div>
+              ) : null}
             </div>
           ) : null}
-        </div>
+        </>
       ) : null}
     </section>
   );
