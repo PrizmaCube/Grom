@@ -233,6 +233,37 @@ button { font: inherit; }
   letter-spacing: 0.04em;
   pointer-events: none;
 }
+.бектест-весь {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  right: 12px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  background: rgba(9, 13, 18, 0.78);
+  color: #d5dee8;
+  font-size: 12px;
+}
+.бектест-разбор {
+  position: absolute;
+  z-index: 2;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  max-width: 640px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  background: rgba(9, 13, 18, 0.9);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+}
+.бектест-разбор b { display: block; margin-bottom: 6px; }
+.бектест-разбор p { margin: 0 0 4px; color: #d5dee8; font-size: 13px; line-height: 1.4; }
+.бектест-флаг { grid-column: 1 / -1; flex-direction: row !important; align-items: center; gap: 8px; color: #e7eef6; }
+.бектест-комиссия { grid-column: 1 / -1; margin: 0; color: #8b98a6; font-size: 12px; }
+.бектест-сделка-выбрана { border-color: #3b82f6; background: #101a28; }
 .бектест-пусто {
   position: absolute;
   inset: 0;
