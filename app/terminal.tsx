@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as PointerEventReact, type RefObject } from "react";
-import { выбратьРабочийУровень } from "./рабочий-уровень";
-import { НАКЛОНОВ_НА_ГРАФИКЕ, ОКНО_ГРАФИКА } from "./уровни";
+import { уровниДляГрафика } from "./уровни-графика";
 import {
   биржаНаПаузе,
   паузаБиржиОсталось,
@@ -10,16 +9,8 @@ import {
   текстПаузыБиржи,
   начатьСрочныйЗапрос,
   кончитьСрочныйЗапрос,
-  снятьЛишниеЗащиты,
-  запомнитьРучнуюЛимитку,
-  отметитьРучнойВход,
-  ручнойВход,
-  давностьРучногоВхода,
-  забытьРучнойВход,
-} from "./автовход";
+} from "./пауза-биржи";
 import { ПЛОТНОСТЕЙ_НА_ГРАФИКЕ, топПлотностейДляГрафика } from "@/библиотека/стакан";
-import { ЛинейкаГрафика } from "./линейка";
-import { РисованиеУровня } from "./уровень-руками";
 import { безСнятых, ордерСнят, отметитьСнятыми } from "./ордера-учёт";
 import { войтиГоризонтально, сенсорныйЭкран } from "./полный-экран";
 import { круглаяЦена } from "@/библиотека/круглые";
@@ -544,8 +535,6 @@ export function Терминал({
   const [база12, setБаза12] = useState<number | null>(null);
   const [остатокСвечи, setОстатокСвечи] = useState(() => остатокДоСвечи(таймфрейм));
   const [раскладка, setРаскладка] = useState<РаскладкаСтакана>("справа");
-  const [линейка, setЛинейка] = useState(false);
-  const [рисунок, setРисунок] = useState(false);
   const уровниПерерисовать = useRef<(() => void) | null>(null);
   /** Узкое окно с мышью: сбоку стакану места нет — показываем снизу. */
   const [узкий, setУзкий] = useState(false);
@@ -1059,7 +1048,6 @@ export function Терминал({
       }
       // Ручной вход — сам ордер. Уже кликнутые TP/SL прикрепляем к лимитке (как на бирже);
       // стоп-вход их не принимает — план остаётся и встанет после исполнения.
-      отметитьРучнойВход(монета.символ);
       const былTp = планTpRef.current;
       const былSl = планSlRef.current;
       const id = `черновик-${Date.now()}`;
@@ -1101,7 +1089,6 @@ export function Терминал({
         return [...без, { ...принятый, id: настоящийId }];
       });
       if (ответ) {
-        if (!черезРынок) запомнитьРучнуюЛимитку(String(ответ.ордер?.id ?? ""), last, цена);
         const дальше: ШагКликов = былTp > 0 && былSl > 0 ? "вход" : былTp > 0 ? "sl" : "tp";
         шагКликовRef.current = дальше;
         if (меткаКурсораRef.current) меткаКурсораRef.current.textContent = ПОДПИСЬ_ШАГА[дальше];
@@ -1835,26 +1822,6 @@ export function Терминал({
     нарисоватьЛинии();
   }, [ордера, позиции, монета.цена, планTp, планSl, нарисоватьЛинии]);
 
-  // Ручной вход закончился (нет ни позиции, ни входного ордера) — монету снова может защищать авто.
-  useEffect(() => {
-    if (чужой || !ручнойВход(монета.символ)) return;
-    if (позиции.some((п) => п.колво)) return;
-    const естьВход = ордера.some((о) => {
-      const р = рольОрдера(о);
-      return р === "лимит" || р === "стоп";
-    });
-    if (естьВход || давностьРучногоВхода(монета.символ) < 20_000) return;
-    забытьРучнойВход(монета.символ);
-  }, [ордера, позиции, монета.символ, чужой]);
-
-  useEffect(() => {
-    if (чужой || тянемRef.current) return;
-    const п = позиции[0];
-    if (!п?.колво) return;
-    const лишние = однаЗащита(п, ордера, п.средняя).лишние;
-    if (лишние.length) void снятьЛишниеЗащиты(режим, монета.символ, лишние);
-  }, [ордера, позиции, монета.символ, режим, чужой]);
-
   useEffect(() => {
     const нужно = неХватаетЗащиты();
     // После тейка шаг уже sl: не откатывать его обратно, пока биржа не подтвердила тейк.
@@ -2028,17 +1995,6 @@ export function Терминал({
       пересчитатьМасштабRef.current = () => {
         свечи.applyOptions({ autoscaleInfoProvider: масштабСЛиквидацией });
       };
-      const прогноз = chart.addSeries(CandlestickSeries, {
-        upColor: "rgba(148,163,184,0.28)",
-        downColor: "rgba(148,163,184,0.28)",
-        borderUpColor: "rgba(186,198,214,0.85)",
-        borderDownColor: "rgba(148,163,184,0.7)",
-        wickUpColor: "rgba(186,198,214,0.8)",
-        wickDownColor: "rgba(148,163,184,0.7)",
-        priceLineVisible: false,
-        lastValueVisible: false,
-        priceFormat: { type: "price", ...формат },
-      });
       const объём = chart.addSeries(HistogramSeries, {
         priceFormat: { type: "volume" },
         priceScaleId: "volume",
@@ -2057,7 +2013,7 @@ export function Терминал({
           autoscaleInfoProvider: () => null,
         })
       );
-      const серииНаклонов = Array.from({ length: НАКЛОНОВ_НА_ГРАФИКЕ }, () =>
+      const серииНаклонов = Array.from({ length: 4 }, () =>
         chart.addSeries(LineSeries, {
           color: "rgba(251,146,60,0.9)",
           lineWidth: 2,
@@ -2182,64 +2138,40 @@ export function Терминал({
         const бары = данные.length ? данные : рядСвечей;
         const конец = бары[бары.length - 1]?.time;
         меткаУровней = конец ?? null;
-        const окно = бары.slice(-ОКНО_ГРАФИКА);
-        const рабочий = выбратьРабочийУровень(окно, `${монета.символ}:${таймфрейм}`);
-        const уровни = рабочий.горизонты;
-        const наклоны = рабочий.наклоны;
+        // Уровни стратегии (то же ядро, что у бота) — только на 1m.
+        const линии = таймфрейм === "1m" ? уровниДляГрафика(бары) : [];
+        const уровни = линии.filter((л) => л.тип === "горизонт");
+        const наклоны = линии.filter((л) => л.тип === "наклон");
         const дляСтакана: ЛинияСтакана[] = [];
-        for (const у of уровни) {
-          if (!конец || Number(у.time) >= Number(конец)) continue;
-          дляСтакана.push({
-            цена: у.price,
-            цвет: у.kind === "high" ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)",
-            подпись: у.kind === "high" ? "ур ▲" : "ур ▼",
-          });
-        }
         for (let i = 0; i < серииУровней.length; i += 1) {
-          const у = уровни[i];
+          const л = уровни[i];
           const серия = серииУровней[i];
-          if (!у || !конец || Number(у.time) >= Number(конец)) {
+          if (!л || л.t0 >= л.t1) {
             серия.setData([]);
             continue;
           }
-          серия.applyOptions({ color: у.kind === "high" ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)", lineWidth: 2 });
+          const цвет = л.сопротивление ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)";
+          серия.applyOptions({ color: цвет, lineWidth: 2 });
           серия.setData([
-            { time: у.time, value: у.price },
-            { time: конец, value: у.price },
+            { time: л.t0 as UTC, value: л.p0 },
+            { time: л.t1 as UTC, value: л.p1 },
           ]);
+          дляСтакана.push({ цена: л.p1, цвет, подпись: `ур ${л.сопротивление ? "▲" : "▼"} ${л.касания}` });
         }
-        for (let i = 0; i < НАКЛОНОВ_НА_ГРАФИКЕ; i += 1) {
-          const н = наклоны[i];
+        for (let i = 0; i < серииНаклонов.length; i += 1) {
+          const л = наклоны[i];
           const серия = серииНаклонов[i];
-          const барСтарта = окно[н?.i0 ?? -1];
-          const барКонца = окно[окно.length - 1];
-          if (!н || !барСтарта || !барКонца) {
+          if (!л || л.t0 >= л.t1) {
             серия.setData([]);
             continue;
           }
-          const время = (сырое: unknown) => {
-            const n = Number(сырое);
-            return (n > 10_000_000_000 ? Math.floor(n / 1000) : Math.floor(n)) as UTC;
-          };
-          серия.applyOptions({
-            color: н.kind === "high" ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)",
-            // Живая линия сплошная, пробитая — пунктир до точки пробоя.
-            lineStyle: н.пробит ? 2 : 0,
-          });
-          const сейчас = н.p0 + н.slope * (окно.length - 1 - н.i0);
+          const цвет = л.сопротивление ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)";
+          серия.applyOptions({ color: цвет, lineStyle: 0 });
           серия.setData([
-            { time: время(барСтарта.time), value: н.p0 },
-            { time: время(барКонца.time), value: сейчас },
+            { time: л.t0 as UTC, value: л.p0 },
+            { time: л.t1 as UTC, value: л.p1 },
           ]);
-          // Живая наклонка — на стакан её текущую цену (у актуальной свечи).
-          if (!н.пробит && сейчас > 0) {
-            дляСтакана.push({
-              цена: сейчас,
-              цвет: н.kind === "high" ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)",
-              подпись: "накл",
-              пунктир: true,
-            });
-          }
+          дляСтакана.push({ цена: л.p1, цвет, подпись: `накл ${л.касания}`, пунктир: true });
         }
         уровниГрафика.current = дляСтакана;
       };
@@ -2396,7 +2328,6 @@ export function Терминал({
       }
       chart.timeScale().subscribeVisibleLogicalRangeChange(наСдвиг);
       const нарисоватьПрогноз = () => {
-        прогноз.setData([]);
       };
       свечи.subscribeDataChanged((scope) => {
         if (!жив || scope === "full") return;
@@ -2904,48 +2835,7 @@ export function Терминал({
         <div ref={рабочаяRef} className="терминал-рабочая" data-раскладка={вид}>
           <div className="терминал-график">
             <div ref={холст} className="график-холст" role="application" aria-label="свечной график" />
-            <ЛинейкаГрафика
-              холст={холст}
-              chartRef={chartRef}
-              серияRef={свечиRef as unknown as RefObject<import("lightweight-charts").ISeriesApi<import("lightweight-charts").SeriesType> | null>}
-              активна={линейка}
-              секундБара={СЕКУНД_ТФ[таймфрейм] ?? 60}
-              onГотово={() => setЛинейка(false)}
-            />
-            <РисованиеУровня
-              символ={монета.символ}
-              холст={холст}
-              chartRef={chartRef}
-              серияRef={свечиRef as unknown as RefObject<import("lightweight-charts").ISeriesApi<import("lightweight-charts").SeriesType> | null>}
-              активна={рисунок}
-              onГотово={() => setРисунок(false)}
-              onНарисован={() => уровниПерерисовать.current?.()}
-            />
             <div className="терминал-инструменты">
-              <button
-                type="button"
-                className="терминал-инструмент"
-                data-on={линейка ? "true" : "false"}
-                title="Линейка: протяни по графику — % изменения, бары, время. Также Alt+перетаскивание. Esc — убрать."
-                onClick={() => {
-                  setРисунок(false);
-                  setЛинейка((л) => !л);
-                }}
-              >
-                📏
-              </button>
-              <button
-                type="button"
-                className="терминал-инструмент"
-                data-on={рисунок ? "true" : "false"}
-                title="Уровень: протяни от первой вершины ко второй. Линия дойдёт до текущей свечи. Esc — стереть ручной уровень."
-                onClick={() => {
-                  setЛинейка(false);
-                  setРисунок((р) => !р);
-                }}
-              >
-                ∕
-              </button>
               {сенсор ? (
                 <button
                   type="button"

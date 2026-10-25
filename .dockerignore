@@ -9,6 +9,5 @@ node_modules
 !данные/демо-счёт.json
 !данные/демо-счёт-откат.json
 tests
-бот
 *.md
 tsconfig.tsbuildinfo

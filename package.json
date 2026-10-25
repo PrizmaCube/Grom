@@ -6,11 +6,9 @@
     "dev": "next dev --turbopack -H 0.0.0.0 -p 3000",
     "build": "next build",
     "start": "next start -H 0.0.0.0",
-    "history": "node tests/fetch-history.mjs",
-    "brew:data": "node tests/brew/скачать.mjs BREW-USDT --следить",
-    "brew:backtest": "npx --yes tsx tests/brew/бектест.ts BREW-USDT",
-    "test": "npx --yes tsx --test tests/levels.test.ts",
-    "train:forecast": "python модель/ансамбль.py"
+    "test": "npx --yes tsx --test tests/идентичность.test.ts tests/стакан.test.ts",
+    "backtest": "npx --yes tsx бот/бектест-cli.ts",
+    "сверка": "npx --yes tsx бот/сверка-cli.ts"
   },
   "dependencies": {
     "cryptocurrency-icons": "^0.18.1",
