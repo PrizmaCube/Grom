@@ -6,7 +6,7 @@
     "dev": "next dev --turbopack -H 0.0.0.0 -p 3000",
     "build": "next build",
     "start": "next start -H 0.0.0.0",
-    "test": "npx --yes tsx --test tests/идентичность.test.ts tests/стакан.test.ts",
+    "test": "npx --yes tsx --test tests/идентичность.test.ts tests/моментум.test.ts tests/стакан.test.ts",
     "backtest": "npx --yes tsx бот/бектест-cli.ts",
     "сверка": "npx --yes tsx бот/сверка-cli.ts"
   },

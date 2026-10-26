@@ -9,6 +9,7 @@ import { МИНУТА, type Бар } from "@/ядро/ряд";
 import type { Спека } from "@/ядро/стратегия";
 import { историяМонеты, спекаДляЯдра } from "@/бот/история";
 import { монетыТопа } from "@/бот/вселенная";
+import { бектестМоментума } from "@/бот/моментум-бектест";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -31,6 +32,14 @@ export async function GET(запрос: NextRequest) {
     const р = сПравкой(база, правка);
     if (р.ошибки.length) return NextResponse.json({ ошибка: р.ошибки.join("; ") }, { status: 400 });
     к = р.конфиг;
+  }
+  if ((п.get("стратегия") ?? к.стратегия) === "моментум") {
+    try {
+      const дн = Math.min(3650, Math.max(30, Number(п.get("дней")) || 365));
+      return NextResponse.json({ стратегия: "моментум", конфиг: к, боевой: !правкаТекст, ...бектестМоментума(к, дн) });
+    } catch (e) {
+      return NextResponse.json({ ошибка: e instanceof Error ? e.message : String(e) }, { status: 400 });
+    }
   }
   const дней = Math.min(60, Math.max(1, Number(п.get("дней")) || 7));
   const заданные = (п.get("символы") ?? "").split(",").map((с) => с.trim().toUpperCase()).filter((с) => СИМВОЛ.test(с));
