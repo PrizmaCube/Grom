@@ -6,8 +6,6 @@
  * (по умолчанию +1%) раньше, чем закрылась обратно за уровнем. Отдельно — сделки лимитками.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { БектестМоментума } from "./бектест-моментум";
-
 type Пункт = { символ: string };
 type Бар = { t: number; o: number; h: number; l: number; c: number; v: number };
 type Разметка = { верен: boolean; итог: "цель" | "возврат" | "время"; баров: number; лучшийПроцент: number; худшийПроцент: number; полный: boolean };
@@ -34,6 +32,8 @@ type ИтогСделок = {
   сделок: number;
   побед: number;
   винрейт: number | null;
+  профитФактор: number;
+  rr: number;
   pnl: number;
   pnlПроцент: number;
   просадка: number;
@@ -95,13 +95,12 @@ function КартаТочности({ имя, т }: { имя: string; т: Точ
 }
 
 export function Бектест({ каталог, onЗакрыть }: { каталог: Пункт[]; onЗакрыть: () => void }) {
-  const [вкладка, setВкладка] = useState<"моментум" | "пробой">("моментум");
   return (
     <section className="бектест">
       <header className="бектест-шапка">
         <div>
           <p className="бектест-надпись">Бэктест на ядре бота</p>
-          <h1>{вкладка === "моментум" ? "Моментум (основная стратегия)" : "Точность пробоя уровня"}</h1>
+          <h1>Точность пробоя уровня</h1>
         </div>
         <div className="бектест-чипы">
           <button type="button" className="бектест-закрыть" onClick={onЗакрыть}>
@@ -109,15 +108,7 @@ export function Бектест({ каталог, onЗакрыть }: { ката�
           </button>
         </div>
       </header>
-      <div className="бектест-переключатель" role="tablist">
-        <button type="button" data-on={вкладка === "моментум" ? "true" : "false"} onClick={() => setВкладка("моментум")}>
-          Моментум
-        </button>
-        <button type="button" data-on={вкладка === "пробой" ? "true" : "false"} onClick={() => setВкладка("пробой")}>
-          Пробой (исследование)
-        </button>
-      </div>
-      {вкладка === "моментум" ? <БектестМоментума /> : <БектестПробоя каталог={каталог} />}
+      <БектестПробоя каталог={каталог} />
     </section>
   );
 }
@@ -143,7 +134,7 @@ function БектестПробоя({ каталог }: { каталог: Пун
     setГрузим(true);
     setОшибка("");
     try {
-      const п = new URLSearchParams({ дней: String(дней), стратегия: "пробой" });
+      const п = new URLSearchParams({ дней: String(дней) });
       if (символГрафика) п.set("график", символГрафика);
       if (правка.trim()) п.set("правка", правка.trim());
       const r = await fetch(`/api/backtest?${п}`, { cache: "no-store" });
@@ -340,7 +331,7 @@ function БектестПробоя({ каталог }: { каталог: Пун
               <em>Сделки лимитками (тот же симулятор, что demo)</em>
               <b style={{ color: сд.pnl >= 0 ? "#86efac" : "#fca5a5" }}>{сд.pnl >= 0 ? "+" : ""}{сд.pnl.toFixed(2)} USDT</b>
               <span>
-                {сд.сделок} сделок · винрейт {процент(сд.винрейт, 0)} · {сд.pnlПроцент.toFixed(2)}% · просадка {сд.просадка.toFixed(2)}
+                {сд.сделок} сделок · профит-фактор {Number.isFinite(сд.профитФактор) ? сд.профитФактор.toFixed(2) : "∞"} · RR {сд.rr.toFixed(2)} · {сд.pnlПроцент.toFixed(2)}% · просадка {сд.просадка.toFixed(2)}
               </span>
               <span>
                 тейк {сд.тейков} · стоп {сд.стопов} · время {сд.поВремени} · лимиток {сд.лимиток}, не исполнилось {сд.невзято}
