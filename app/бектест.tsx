@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 type Пункт = { символ: string };
 type Бар = { t: number; o: number; h: number; l: number; c: number; v: number };
-type Разметка = { верен: boolean; итог: "цель" | "возврат" | "время"; баров: number; лучшийПроцент: number; худшийПроцент: number; полный: boolean; исполнен?: boolean };
+type Разметка = { верен: boolean; итог: "цель" | "возврат" | "время"; баров: number; лучшийПроцент: number; худшийПроцент: number; полный: boolean };
 type Сигнал = {
   t: number;
   символ: string;
@@ -16,13 +16,8 @@ type Сигнал = {
   уровень: number;
   касания: number;
   закрытие: number;
-  /** У подтверждённого пробоя (вход "лимит"). */
   телоAtr?: number;
   отрывПроцент?: number;
-  /** У сетапа поджатия (вход "стоп"). */
-  сетап?: boolean;
-  доУровняПроцент?: number;
-  глубинаAtr?: number;
   линия: { t0: number; p0: number; t1: number; p1: number };
   отказ?: string;
   разметка: Разметка;
@@ -240,19 +235,9 @@ function БектестПробоя({ каталог }: { каталог: Пун
           { time: сек(с.линия.t0), value: с.уровень },
           { time: сек(конец), value: с.уровень },
         ]);
-        if (с.сетап) {
-          // У сетапа цель и стоп — из его ордера: лимитка-событие с тем же временем.
-          const ордер = ответ.журнал.find((з) => з.событие === "лимитка" && з.символ === с.символ && з.t === с.t);
-          if (ордер) {
-            свечи.createPriceLine({ price: Number(ордер.цена), color: "#60a5fa", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true, title: "вход" });
-            свечи.createPriceLine({ price: Number(ордер.tp), color: "#86efac", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true, title: "тейк" });
-            свечи.createPriceLine({ price: Number(ордер.sl), color: "#fca5a5", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true, title: "стоп" });
-          }
-        } else {
-          const база = ответ.конфиг.разметка.от === "уровень" ? с.уровень : с.закрытие;
-          const цель = с.вверх ? база * (1 + ответ.конфиг.разметка.цельПроцент / 100) : база * (1 - ответ.конфиг.разметка.цельПроцент / 100);
-          свечи.createPriceLine({ price: цель, color: "#86efac", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true, title: "цель" });
-        }
+        const база = ответ.конфиг.разметка.от === "уровень" ? с.уровень : с.закрытие;
+        const цель = с.вверх ? база * (1 + ответ.конфиг.разметка.цельПроцент / 100) : база * (1 - ответ.конфиг.разметка.цельПроцент / 100);
+        свечи.createPriceLine({ price: цель, color: "#86efac", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true, title: "цель" });
         chart.timeScale().setVisibleRange({ from: сек(с.линия.t0 - 20 * 60_000), to: сек(конец + 10 * 60_000) });
       } else {
         chart.timeScale().fitContent();
@@ -394,11 +379,7 @@ function БектестПробоя({ каталог }: { каталог: Пун
             className={`бектест-сделка${с.t === выбран ? " бектест-сделка-выбрана" : ""}`}
             onClick={() => setВыбран(с.t)}
           >
-            {время(с.t)} · {с.вверх ? "↑" : "↓"} уровень {с.касания} кас. ·{" "}
-            {с.сетап
-              ? `поджатие: до уровня ${(с.доУровняПроцент ?? 0).toFixed(2)}%, глубина ${(с.глубинаAtr ?? 0).toFixed(1)} ATR${с.разметка.исполнен === false ? " · вход не сработал" : ""}`
-              : `за уровнем ${(с.отрывПроцент ?? 0).toFixed(2)}% · тело ${(с.телоAtr ?? 0).toFixed(1)} ATR`}{" "}
-            ·{" "}
+            {время(с.t)} · {с.вверх ? "↑" : "↓"} уровень {с.касания} кас. · за уровнем {(с.отрывПроцент ?? 0).toFixed(2)}% · тело {(с.телоAtr ?? 0).toFixed(1)} ATR ·{" "}
             <b style={{ color: !с.разметка.полный ? "#facc15" : с.разметка.верен ? "#86efac" : "#fca5a5" }}>
               {с.разметка.полный ? (с.разметка.итог === "цель" ? `цель за ${с.разметка.баров} мин` : с.разметка.итог === "возврат" ? `возврат за ${с.разметка.баров} мин` : "не дошла") : "нет истории"}
             </b>{" "}
