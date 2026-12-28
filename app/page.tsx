@@ -989,18 +989,6 @@ function Карточка({
           autoscaleInfoProvider: () => null,
         })
       );
-      const серииНаклонов = Array.from({ length: 4 }, () =>
-        chart.addSeries(LineSeries, {
-          color: "rgba(251,146,60,0.9)",
-          lineWidth: 2,
-          lineStyle: 2,
-          lastValueVisible: false,
-          priceLineVisible: false,
-          crosshairMarkerVisible: false,
-          pointMarkersVisible: false,
-          autoscaleInfoProvider: () => null,
-        })
-      );
       const серииПлотностей = Array.from({ length: ПЛОТНОСТЕЙ_НА_ГРАФИКЕ }, () =>
         chart.addSeries(LineSeries, {
           color: "#c084fc",
@@ -1088,8 +1076,7 @@ function Карточка({
         const бары = данные.length ? данные : рядСвечей;
         меткаУровней = бары[бары.length - 1]?.time ?? null;
         const линии = таймфрейм === "1m" ? уровниДляГрафика(бары) : [];
-        const горизонты = линии.filter((л) => л.тип === "горизонт");
-        const наклоны = линии.filter((л) => л.тип === "наклон");
+        const горизонты = линии;
         for (let i = 0; i < серииУровней.length; i += 1) {
           const л = горизонты[i];
           if (!л || л.t0 >= л.t1) {
@@ -1098,18 +1085,6 @@ function Карточка({
           }
           серииУровней[i].applyOptions({ color: л.сопротивление ? "rgba(251,113,133,0.9)" : "rgba(52,211,153,0.92)", lineWidth: 2 });
           серииУровней[i].setData([
-            { time: л.t0 as UTC, value: л.p0 },
-            { time: л.t1 as UTC, value: л.p1 },
-          ]);
-        }
-        for (let i = 0; i < серииНаклонов.length; i += 1) {
-          const л = наклоны[i];
-          if (!л || л.t0 >= л.t1) {
-            серииНаклонов[i].setData([]);
-            continue;
-          }
-          серииНаклонов[i].applyOptions({ color: л.сопротивление ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)", lineStyle: 0 });
-          серииНаклонов[i].setData([
             { time: л.t0 as UTC, value: л.p0 },
             { time: л.t1 as UTC, value: л.p1 },
           ]);
@@ -1730,16 +1705,6 @@ export default function Страница() {
       if (мой === историяЗапрос.current) setИсторияГрузим(false);
     }
   }, []);
-
-  const запроситьИсторию = useCallback(
-    (текущийРежим: Режим, срочно = false) => {
-      window.clearTimeout(историяДебаунс.current);
-      историяДебаунс.current = window.setTimeout(() => {
-        void загрузитьИсторию(текущийРежим, true, срочно);
-      }, срочно ? 350 : 900);
-    },
-    [загрузитьИсторию]
-  );
 
   const обновитьПослеСделки = useCallback(
     (текущийРежим: Режим) => {

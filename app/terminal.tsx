@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type PointerEvent as PointerEventReact, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as PointerEventReact } from "react";
 import { уровниДляГрафика } from "./уровни-графика";
 import {
   биржаНаПаузе,
@@ -26,7 +26,6 @@ const РАСКЛАДКИ: { значение: РаскладкаСтакана; 
 const КЛЮЧ_РАСКЛАДКИ = "терминал-стакан";
 /** Красным — только то, что требует внимания; остальное — справка, гаснет сама. */
 const ПЛОХОЙ_СТАТУС = /100410|10120|ошибк|не прош|не принял|не встал|нельзя|недоступ|нет |больше доступн|пауз|отказ|уже исполн|должен быть|выше|ниже|пройден|не хватает|увеличьте|failed|error|position to close/i;
-const СЕКУНД_ТФ: Record<string, number> = { "1m": 60, "5m": 300, "15m": 900 };
 
 type Режим = "demo" | "live";
 type Таймфрейм = "1m" | "5m" | "15m";
@@ -2013,18 +2012,6 @@ export function Терминал({
           autoscaleInfoProvider: () => null,
         })
       );
-      const серииНаклонов = Array.from({ length: 4 }, () =>
-        chart.addSeries(LineSeries, {
-          color: "rgba(251,146,60,0.9)",
-          lineWidth: 2,
-          lineStyle: 2,
-          lastValueVisible: false,
-          priceLineVisible: false,
-          crosshairMarkerVisible: false,
-          pointMarkersVisible: false,
-          autoscaleInfoProvider: () => null,
-        })
-      );
       const серииПлотностей = Array.from({ length: ПЛОТНОСТЕЙ_НА_ГРАФИКЕ }, () =>
         chart.addSeries(LineSeries, {
           color: "#c084fc",
@@ -2140,8 +2127,7 @@ export function Терминал({
         меткаУровней = конец ?? null;
         // Уровни стратегии (то же ядро, что у бота) — только на 1m.
         const линии = таймфрейм === "1m" ? уровниДляГрафика(бары) : [];
-        const уровни = линии.filter((л) => л.тип === "горизонт");
-        const наклоны = линии.filter((л) => л.тип === "наклон");
+        const уровни = линии;
         const дляСтакана: ЛинияСтакана[] = [];
         for (let i = 0; i < серииУровней.length; i += 1) {
           const л = уровни[i];
@@ -2157,21 +2143,6 @@ export function Терминал({
             { time: л.t1 as UTC, value: л.p1 },
           ]);
           дляСтакана.push({ цена: л.p1, цвет, подпись: `ур ${л.сопротивление ? "▲" : "▼"} ${л.касания}` });
-        }
-        for (let i = 0; i < серииНаклонов.length; i += 1) {
-          const л = наклоны[i];
-          const серия = серииНаклонов[i];
-          if (!л || л.t0 >= л.t1) {
-            серия.setData([]);
-            continue;
-          }
-          const цвет = л.сопротивление ? "rgba(251,146,60,0.92)" : "rgba(45,212,191,0.92)";
-          серия.applyOptions({ color: цвет, lineStyle: 0 });
-          серия.setData([
-            { time: л.t0 as UTC, value: л.p0 },
-            { time: л.t1 as UTC, value: л.p1 },
-          ]);
-          дляСтакана.push({ цена: л.p1, цвет, подпись: `накл ${л.касания}`, пунктир: true });
         }
         уровниГрафика.current = дляСтакана;
       };

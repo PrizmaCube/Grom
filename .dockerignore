@@ -1,13 +1,11 @@
 node_modules
 .next
-.next-откат
 .git
 .cursor
 .env
 .env.*
 данные/*
 !данные/демо-счёт.json
-!данные/демо-счёт-откат.json
 tests
 *.md
 tsconfig.tsbuildinfo

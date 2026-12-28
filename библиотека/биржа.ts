@@ -684,14 +684,6 @@ function разобратьПозицию(сырой: Record<string, unknown>): 
   };
 }
 
-export function округлитьШаг(значение: number, шаг: number, вниз = true): number {
-  if (!(шаг > 0) || !Number.isFinite(значение)) return значение;
-  const n = вниз ? Math.floor(значение / шаг + 1e-12) : Math.round(значение / шаг);
-  const готово = n * шаг;
-  const точность = Math.max(0, Math.round(-Math.log10(шаг)));
-  return Number(готово.toFixed(Math.min(12, точность)));
-}
-
 type СнимокТорговлиДанные = {
   ордера: ОрдерБиржи[];
   позиции: ПозицияБиржи[];
@@ -1094,27 +1086,6 @@ function времяБиржи(значение: unknown): number {
   return Number.isFinite(дата) ? дата : 0;
 }
 
-function разобратьИсториюПозиции(сырой: Record<string, unknown>): СделкаИстории | null {
-  const символ = String(сырой.symbol ?? сырой.s ?? "");
-  if (!символ) return null;
-  const колво = число(сырой.closePositionAmt ?? сырой.positionAmt ?? сырой.qty ?? сырой.volume ?? сырой.availableAmt);
-  const pnl = число(сырой.realisedProfit ?? сырой.realizedProfit ?? сырой.realisedPnl ?? сырой.pnl);
-  const время = времяБиржи(сырой.closeTime ?? сырой.updateTime ?? сырой.time ?? сырой.openTime);
-  const id = какИд(сырой.positionId ?? сырой.tradeId ?? сырой.orderId ?? `${символ}-${время}`);
-  if (!время && !колво && !pnl) return null;
-  return {
-    id,
-    время,
-    символ,
-    сторона: String(сырой.positionSide ?? сырой.ps ?? сырой.side ?? ""),
-    колво: Math.abs(колво),
-    вход: число(сырой.avgPrice ?? сырой.entryPrice ?? сырой.openAvgPrice ?? сырой.ep),
-    выход: число(сырой.avgClosePrice ?? сырой.closeAvgPrice ?? сырой.closePrice ?? сырой.price),
-    pnl,
-    комиссия: число(сырой.positionCommission ?? сырой.commission ?? сырой.fee),
-  };
-}
-
 function разобратьИсполнение(сырой: Record<string, unknown>): СделкаИстории | null {
   const символ = String(сырой.symbol ?? сырой.s ?? "");
   if (!символ) return null;
@@ -1457,27 +1428,6 @@ async function кругиПосле(режим: Режим, после: number):
     .filter((с): с is СделкаИстории => Boolean(с));
   const порог = Math.max(после, начало) + 15_000;
   return собратьКруги(исполнения, []).filter((к) => к.время > порог);
-}
-
-/** Все бессрочные USDT-контракты, которые биржа сейчас отдаёт в торговлю. */
-export async function списокБессрочныхUsdt(): Promise<string[]> {
-  const [тикерыСырые, контрактыСырые] = await Promise.all([
-    запросПубличный("/openApi/swap/v2/quote/ticker"),
-    запросПубличный("/openApi/swap/v2/quote/contracts"),
-  ]);
-  const активные = new Set(
-    списокИз(контрактыСырые)
-      .filter((к) => {
-        const имя = String(к.symbol ?? "");
-        const валюта = String(к.currency ?? к.assetType ?? "USDT").toUpperCase();
-        const статус = число(к.status, 1) === 1;
-        const открыт = String(к.apiStateOpen ?? "true") !== "false";
-        const неСнят = число(к.offTime) === 0;
-        return статус && открыт && неСнят && валюта === "USDT" && этоUsdtБессрочный(имя);
-      })
-      .map((к) => String(к.symbol))
-  );
-  return [...new Set(списокИз(тикерыСырые).map((т) => String(т.symbol ?? "")).filter((с) => активные.has(с)))].sort();
 }
 
 export async function отобратьРынок(режим: Режим): Promise<{

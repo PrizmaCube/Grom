@@ -1,6 +1,5 @@
 node_modules
 .next
-.next-откат
 .env
 .env.local
 .env*.local
@@ -8,4 +7,4 @@ node_modules
 бот/данные-бота/
 данные/*
 !данные/демо-счёт.json
-!данные/демо-счёт-откат.json
+tsconfig.tsbuildinfo

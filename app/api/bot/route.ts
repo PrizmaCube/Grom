@@ -20,6 +20,10 @@ export async function POST(запрос: NextRequest) {
   if (режим !== "выкл" && режим !== "demo" && режим !== "live") return NextResponse.json({ ошибка: "режим: выкл | demo | live" }, { status: 400 });
   // Реальные деньги — только с явным подтверждением из интерфейса.
   if (режим === "live" && тело.подтверждение !== "LIVE") return NextResponse.json({ ошибка: "нужно подтверждение LIVE" }, { status: 400 });
-  задатьРежим(режим);
+  try {
+    задатьРежим(режим);
+  } catch (e) {
+    return NextResponse.json({ ошибка: e instanceof Error ? e.message : String(e) }, { status: 400 });
+  }
   return NextResponse.json({ ок: true, ...снимокБота() });
 }

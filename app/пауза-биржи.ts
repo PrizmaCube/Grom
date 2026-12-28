@@ -14,10 +14,6 @@ export function кончитьСрочныйЗапрос() {
   срочныхЗапросов = Math.max(0, срочныхЗапросов - 1);
 }
 
-export function идётСрочныйЗапрос(): boolean {
-  return срочныхЗапросов > 0;
-}
-
 export function биржаНаПаузе(): boolean {
   return Date.now() < паузаБиржиДо;
 }
